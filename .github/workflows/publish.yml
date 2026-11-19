@@ -1,0 +1,335 @@
+name: Publish
+
+on:
+  push:
+    tags: ['v*', 'capture-server-v*', 'neurologyca-v*', 'release-check-v*']
+
+permissions: {}
+
+concurrency:
+  group: publish-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: github.actor == 'neurologyca-mirror-capture[bot]'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    outputs:
+      tarball: ${{ steps.release.outputs.tarball }}
+      prerelease: ${{ steps.release.outputs.prerelease }}
+      name: ${{ steps.release.outputs.name }}
+      version: ${{ steps.release.outputs.version }}
+    steps:
+      - name: Checkout (actions/checkout v7.0.1)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Release commit
+        id: release
+        env:
+          TAG: ${{ github.ref_name }}
+          TAG_PACKAGES: '{"v":{"dir":".","name":"@neurologyca/capture"},"capture-server-v":{"dir":"server","name":"@neurologyca/capture-server"},"neurologyca-v":{"dir":".","name":"neurologyca"},"release-check-v":{"dir":"release-check","name":"@neurologyca/release-check"}}'
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/release.mjs" <<'SCRIPT'
+          import { execFileSync } from 'node:child_process'
+          import { appendFileSync, readFileSync } from 'node:fs'
+          const SHAPES = {
+            packageName: /^(@[a-z0-9][a-z0-9-]*\/)?[a-z0-9][a-z0-9._-]*$/,
+            version: /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$/,
+            sourceCommit: /^([0-9a-f]{40}|[0-9a-f]{64})$/,
+            sourceTag: /^([a-z][a-z-]*-)?v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$/,
+            allowlistSha256: /^[0-9a-f]{64}$/,
+            tarballSha512: /^([0-9a-f]{128}|sha512-[A-Za-z0-9+/]{86}==)$/,
+          }
+
+          function check(field, value, shape = SHAPES[field]) {
+            if (typeof value !== 'string' || !shape.test(value)) throw new Error(`release message: ${field} has an unexpected shape`)
+          }
+
+          function validate(r) {
+            check('packageName', r.packageName)
+            check('version', r.version)
+            check('sourceCommit', r.sourceCommit)
+            if (!Array.isArray(r.sourceTags) || r.sourceTags.length === 0) throw new Error('release message: at least one source tag')
+            for (const t of r.sourceTags) check('sourceTag', t, SHAPES.sourceTag)
+            check('allowlistSha256', r.allowlistSha256)
+            check('tarballSha512', r.tarballSha512)
+          }
+
+          function formatReleaseMessage(r) {
+            validate(r)
+            return [
+              `release: ${r.packageName} ${r.version}`,
+              '',
+              `Source-Commit: ${r.sourceCommit}`,
+              ...r.sourceTags.map((t) => `Source-Tag: ${t}`),
+              `Export-Allowlist-SHA256: ${r.allowlistSha256}`,
+              `Tarball-SHA512: ${r.tarballSha512}`,
+              '',
+            ].join('\n')
+          }
+
+          function parseReleaseMessage(msg) {
+            if (typeof msg !== 'string') throw new Error('release message: not a string')
+            const lines = msg.replace(/\r\n/g, '\n').replace(/\n+$/, '').split('\n')
+            const subject = /^release: (\S+) (\S+)$/.exec(lines[0] ?? '')
+            if (!subject || lines[1] !== '') throw new Error('release message: bad subject')
+            const r = { packageName: subject[1], version: subject[2], sourceCommit: undefined, sourceTags: [], allowlistSha256: undefined, tarballSha512: undefined }
+            for (const line of lines.slice(2)) {
+              const m = /^(Source-Commit|Source-Tag|Export-Allowlist-SHA256|Tarball-SHA512): (\S+)$/.exec(line)
+              if (!m) throw new Error(`release message: unexpected line «${line}»`)
+              if (m[1] === 'Source-Tag') r.sourceTags.push(m[2])
+              else {
+                const key = { 'Source-Commit': 'sourceCommit', 'Export-Allowlist-SHA256': 'allowlistSha256', 'Tarball-SHA512': 'tarballSha512' }[m[1]]
+                if (r[key] !== undefined) throw new Error(`release message: ${m[1]} twice`)
+                r[key] = m[2]
+              }
+            }
+            validate(r)
+            if (formatReleaseMessage(r).replace(/\n$/, '') !== lines.join('\n')) throw new Error('release message: trailers out of order')
+            return r
+          }
+          const fail = (m) => { console.error(m); process.exit(1) }
+          const git = (...a) => execFileSync('git', a, { encoding: 'utf8' })
+          const tag = process.env.TAG
+          const types = JSON.parse(process.env.TAG_PACKAGES)
+          const prefix = Object.keys(types).sort((a, b) => b.length - a.length).find((p) => tag.startsWith(p) && /^\d/.test(tag.slice(p.length)))
+          if (prefix === undefined) fail(`unknown tag type: ${tag}`)
+          if (git('cat-file', '-t', `refs/tags/${tag}`).trim() !== 'tag') fail(`${tag} is not an annotated tag`)
+          const commit = git('rev-parse', `refs/tags/${tag}^{commit}`).trim()
+          if (git('rev-parse', 'HEAD').trim() !== commit) fail(`the checkout is not ${tag}`)
+          let r
+          try { r = parseReleaseMessage(git('log', '-1', '--format=%B', commit)) } catch (e) { fail(e.message) }
+          if (!r.sourceTags.includes(tag)) fail(`the release commit does not name ${tag} as its source`)
+          if (tag.slice(prefix.length) !== r.version) fail(`${tag} is not version ${r.version}`)
+          const { dir, name } = types[prefix]
+          if (r.packageName !== name) fail(`${tag} publishes ${name}, the commit names ${r.packageName}`)
+          const pkg = JSON.parse(readFileSync(`${dir}/package.json`, 'utf8'))
+          if (pkg.name !== r.packageName || pkg.version !== r.version) fail(`${dir}/package.json is ${pkg.name}@${pkg.version}, the commit ${r.packageName}@${r.version}`)
+          appendFileSync(process.env.GITHUB_OUTPUT, `dir=${dir}\ntarball=${r.tarballSha512}\nprerelease=${r.version.includes('-')}\nname=${r.packageName}\nversion=${r.version}\n`)
+          console.log(`${r.packageName}@${r.version} from ${dir}, ${r.tarballSha512}`)
+          SCRIPT
+          node "$RUNNER_TEMP/release.mjs"
+
+      - name: Node.js (actions/setup-node v7.1.0)
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: '24.22.3'
+          package-manager-cache: false
+
+      - name: npm
+        id: npm
+        env:
+          NPM_VERSION: '11.21.2'
+          NPM_INTEGRITY: 'sha512-7HPApk+AflMUavSseL1Pm6CnYqMIHk53x+KmuhqmTDqPkjPMgxIpTPcTqsE91EKNw4gFBJV9fnXiSdGm1DXq9A=='
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          npm pack -q "npm@$NPM_VERSION" > /dev/null
+          got="$(node -e 'const c = require("crypto"), f = require("fs"); console.log("sha512-" + c.createHash("sha512").update(f.readFileSync(process.argv[1])).digest("base64"))' "npm-$NPM_VERSION.tgz")"
+          if [ "$got" != "$NPM_INTEGRITY" ]; then
+            echo "npm $NPM_VERSION: tarball $got is not the toolchain integrity $NPM_INTEGRITY" >&2
+            exit 1
+          fi
+          npm install -g --no-audit --no-fund "npm-$NPM_VERSION.tgz" > /dev/null
+          test "$(npm --version)" = "$NPM_VERSION"
+
+      - name: Isolated npm configuration
+        run: |
+          set -euo pipefail
+          : > "$RUNNER_TEMP/npm-empty-userconfig"
+          : > "$RUNNER_TEMP/npm-empty-globalconfig"
+          {
+            echo "npm_config_userconfig=$RUNNER_TEMP/npm-empty-userconfig"
+            echo "npm_config_globalconfig=$RUNNER_TEMP/npm-empty-globalconfig"
+            echo "npm_config_registry=https://registry.npmjs.org/"
+            echo "PACK_OUT=$RUNNER_TEMP/pack"
+          } >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/pack"
+
+      - name: Install
+        id: install
+        working-directory: ${{ steps.release.outputs.dir }}
+        run: npm ci --ignore-scripts --no-audit --no-fund
+
+      - name: Build
+        id: build
+        working-directory: ${{ steps.release.outputs.dir }}
+        run: npm run build
+
+      - name: Pack
+        id: pack
+        working-directory: ${{ steps.release.outputs.dir }}
+        run: npm pack --ignore-scripts --json --pack-destination "$PACK_OUT"
+
+      - name: Compare with the Tarball-SHA512 of the release commit
+        id: compare
+        env:
+          TARBALL: ${{ steps.release.outputs.tarball }}
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/compare.mjs" <<'SCRIPT'
+          import { createHash } from 'node:crypto'
+          import { appendFileSync, readdirSync, readFileSync } from 'node:fs'
+          import { join } from 'node:path'
+          const dir = process.env.PACK_OUT
+          const want = process.env.TARBALL
+          const files = readdirSync(dir).filter((f) => f.endsWith('.tgz'))
+          if (files.length !== 1) { console.error(`expected one .tgz in ${dir}, found ${files.length}`); process.exit(1) }
+          const buf = readFileSync(join(dir, files[0]))
+          const got = want.startsWith('sha512-') ? 'sha512-' + createHash('sha512').update(buf).digest('base64') : createHash('sha512').update(buf).digest('hex')
+          if (got !== want) { console.error(`${files[0]} is ${got}, the release commit says ${want}`); process.exit(1) }
+          console.log(`${files[0]}: ${got}`)
+          appendFileSync(process.env.GITHUB_OUTPUT, `file=${files[0]}\n`)
+          SCRIPT
+          node "$RUNNER_TEMP/compare.mjs"
+
+      - name: Keep the package (actions/upload-artifact v7.0.2)
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: package
+          path: ${{ runner.temp }}/pack/${{ steps.compare.outputs.file }}
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    needs: build
+    if: github.actor == 'neurologyca-mirror-capture[bot]'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: npmjs
+    permissions:
+      id-token: write
+    steps:
+      - name: Node.js (actions/setup-node v7.1.0)
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: '24.22.3'
+          package-manager-cache: false
+
+      - name: npm
+        id: npm
+        env:
+          NPM_VERSION: '11.21.2'
+          NPM_INTEGRITY: 'sha512-7HPApk+AflMUavSseL1Pm6CnYqMIHk53x+KmuhqmTDqPkjPMgxIpTPcTqsE91EKNw4gFBJV9fnXiSdGm1DXq9A=='
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          npm pack -q "npm@$NPM_VERSION" > /dev/null
+          got="$(node -e 'const c = require("crypto"), f = require("fs"); console.log("sha512-" + c.createHash("sha512").update(f.readFileSync(process.argv[1])).digest("base64"))' "npm-$NPM_VERSION.tgz")"
+          if [ "$got" != "$NPM_INTEGRITY" ]; then
+            echo "npm $NPM_VERSION: tarball $got is not the toolchain integrity $NPM_INTEGRITY" >&2
+            exit 1
+          fi
+          npm install -g --no-audit --no-fund "npm-$NPM_VERSION.tgz" > /dev/null
+          test "$(npm --version)" = "$NPM_VERSION"
+
+      - name: Isolated npm configuration
+        run: |
+          set -euo pipefail
+          : > "$RUNNER_TEMP/npm-empty-userconfig"
+          : > "$RUNNER_TEMP/npm-empty-globalconfig"
+          {
+            echo "npm_config_userconfig=$RUNNER_TEMP/npm-empty-userconfig"
+            echo "npm_config_globalconfig=$RUNNER_TEMP/npm-empty-globalconfig"
+            echo "npm_config_registry=https://registry.npmjs.org/"
+            echo "PACK_OUT=$RUNNER_TEMP/package"
+          } >> "$GITHUB_ENV"
+
+      - name: The package of the build job (actions/download-artifact v8.0.2)
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: package
+          path: ${{ runner.temp }}/package
+
+      - name: Compare with the Tarball-SHA512 of the release commit
+        id: compare
+        env:
+          TARBALL: ${{ needs.build.outputs.tarball }}
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/compare.mjs" <<'SCRIPT'
+          import { createHash } from 'node:crypto'
+          import { appendFileSync, readdirSync, readFileSync } from 'node:fs'
+          import { join } from 'node:path'
+          const dir = process.env.PACK_OUT
+          const want = process.env.TARBALL
+          const files = readdirSync(dir).filter((f) => f.endsWith('.tgz'))
+          if (files.length !== 1) { console.error(`expected one .tgz in ${dir}, found ${files.length}`); process.exit(1) }
+          const buf = readFileSync(join(dir, files[0]))
+          const got = want.startsWith('sha512-') ? 'sha512-' + createHash('sha512').update(buf).digest('base64') : createHash('sha512').update(buf).digest('hex')
+          if (got !== want) { console.error(`${files[0]} is ${got}, the release commit says ${want}`); process.exit(1) }
+          console.log(`${files[0]}: ${got}`)
+          appendFileSync(process.env.GITHUB_OUTPUT, `file=${files[0]}\n`)
+          SCRIPT
+          node "$RUNNER_TEMP/compare.mjs"
+
+      - name: A final version is not lower than latest
+        id: latest
+        env:
+          NAME: ${{ needs.build.outputs.name }}
+          VERSION: ${{ needs.build.outputs.version }}
+          PRERELEASE: ${{ needs.build.outputs.prerelease }}
+        run: |
+          set -euo pipefail
+          if [ "$PRERELEASE" = "true" ]; then
+            echo "$NAME@$VERSION is a pre-release: it goes to next"
+            exit 0
+          fi
+          if ! latest="$(npm view "$NAME" dist-tags.latest 2> "$RUNNER_TEMP/npm-view.err")"; then
+            if grep -q E404 "$RUNNER_TEMP/npm-view.err"; then
+              echo "$NAME is not published yet"
+              exit 0
+            fi
+            cat "$RUNNER_TEMP/npm-view.err" >&2
+            exit 1
+          fi
+          cat > "$RUNNER_TEMP/latest.mjs" <<'SCRIPT'
+          function compareSemver(a, b) {
+            const parse = (v) => {
+              const m = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-((?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*))*))?$/.exec(v)
+              if (!m) throw new Error(`not a semver version: ${v}`)
+              return { core: [Number(m[1]), Number(m[2]), Number(m[3])], pre: m[4] === undefined ? [] : m[4].split('.') }
+            }
+            const x = parse(a), y = parse(b)
+            for (let i = 0; i < 3; i++) if (x.core[i] !== y.core[i]) return x.core[i] < y.core[i] ? -1 : 1
+            if (!x.pre.length || !y.pre.length) return x.pre.length === y.pre.length ? 0 : x.pre.length ? -1 : 1
+            for (let i = 0; i < Math.max(x.pre.length, y.pre.length); i++) {
+              const p = x.pre[i], q = y.pre[i]
+              if (p === undefined) return -1
+              if (q === undefined) return 1
+              if (p === q) continue
+              const pn = /^\d+$/.test(p), qn = /^\d+$/.test(q)
+              if (pn && qn) return Number(p) < Number(q) ? -1 : 1
+              if (pn !== qn) return pn ? -1 : 1
+              return p < q ? -1 : 1
+            }
+            return 0
+          }
+          const { NAME, VERSION, LATEST } = process.env
+          if (LATEST && compareSemver(VERSION, LATEST) < 0) {
+            console.error(`${NAME}@${VERSION} is lower than latest ${LATEST}: refused, a backport needs an explicit decision`)
+            process.exit(1)
+          }
+          console.log(`${NAME}@${VERSION} against latest ${LATEST || '(none)'}`)
+          SCRIPT
+          LATEST="$latest" node "$RUNNER_TEMP/latest.mjs"
+
+      - name: Publish with provenance
+        id: publish
+        env:
+          FILE: ${{ steps.compare.outputs.file }}
+          PRERELEASE: ${{ needs.build.outputs.prerelease }}
+        run: |
+          set -euo pipefail
+          args=(publish "$RUNNER_TEMP/package/$FILE" --provenance --access public)
+          if [ "$PRERELEASE" = "true" ]; then
+            args+=(--tag next)
+          fi
+          npm "${args[@]}"

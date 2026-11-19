@@ -1,0 +1,133 @@
+{
+  "name": "@neurologyca/capture",
+  "version": "0.46.0",
+  "description": "Embeddable webcam capture SDK for the Neurologyca Engine (headless core).",
+  "license": "SEE LICENSE IN LICENSE",
+  "author": {
+    "name": "Neurologyca Technologies Ltd.",
+    "email": "support@neurologyca.com"
+  },
+  "homepage": "https://devlab.neurologyca.com/docs/sdk/",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Neurologyca/capture-js.git"
+  },
+  "bugs": {
+    "url": "https://devlab.neurologyca.com/",
+    "email": "support@neurologyca.com"
+  },
+  "keywords": [
+    "neurologyca",
+    "browser",
+    "webcam",
+    "capture",
+    "sdk",
+    "face-landmarks",
+    "blendshapes",
+    "head-pose",
+    "speech-to-text",
+    "record-and-upload"
+  ],
+  "type": "module",
+  "sideEffects": false,
+  "main": "./dist/index.cjs",
+  "module": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "unpkg": "./dist/capture.global.js",
+  "jsdelivr": "./dist/capture.global.js",
+  "typesVersions": {
+    "*": {
+      "record": [
+        "./dist/record.d.ts"
+      ],
+      "replay": [
+        "./dist/replay.d.ts"
+      ],
+      "helpers": [
+        "./dist/helpers.d.ts"
+      ]
+    }
+  },
+  "exports": {
+    ".": {
+      "import": {
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.js"
+      },
+      "require": {
+        "types": "./dist/index.d.cts",
+        "default": "./dist/index.cjs"
+      }
+    },
+    "./record": {
+      "import": {
+        "types": "./dist/record.d.ts",
+        "default": "./dist/record.js"
+      },
+      "require": {
+        "types": "./dist/record.d.cts",
+        "default": "./dist/record.cjs"
+      }
+    },
+    "./replay": {
+      "import": {
+        "types": "./dist/replay.d.ts",
+        "default": "./dist/replay.js"
+      },
+      "require": {
+        "types": "./dist/replay.d.cts",
+        "default": "./dist/replay.cjs"
+      }
+    },
+    "./helpers": {
+      "import": {
+        "types": "./dist/helpers.d.ts",
+        "default": "./dist/helpers.js"
+      },
+      "require": {
+        "types": "./dist/helpers.d.cts",
+        "default": "./dist/helpers.cjs"
+      }
+    },
+    "./global": "./dist/capture.global.js",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist/*.js",
+    "dist/*.global.js",
+    "dist/*.cjs",
+    "dist/*.d.ts",
+    "dist/*.d.cts",
+    "CHANGELOG.md",
+    "README.es.md",
+    "docs/INTEGRATION.md",
+    "docs/INTEGRATION.es.md",
+    "docs/SDK-OPTIONS.md",
+    "docs/SDK-OPTIONS.es.md",
+    "docs/PRIVACY.md",
+    "docs/PRIVACY.es.md",
+    "docs/TRANSCRIPTION-AND-BUNDLERS.md",
+    "docs/TRANSCRIPTION-AND-BUNDLERS.es.md",
+    "SECURITY.md"
+  ],
+  "engines": {
+    "node": ">=22.12"
+  },
+  "scripts": {
+    "build": "node -e \"require('node:fs').rmSync('dist',{recursive:true,force:true})\" && tsup",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@neurologyca/kodec": "5.0.0"
+  },
+  "devDependencies": {
+    "fake-indexeddb": "^6.2.5",
+    "jsdom": "^25.0.0",
+    "tsup": "^8.0.0",
+    "typescript": "^5.5.0",
+    "vitest": "^5.1.0"
+  },
+  "publishConfig": {
+    "access": "public"
+  }
+}

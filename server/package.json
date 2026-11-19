@@ -1,0 +1,100 @@
+{
+  "name": "@neurologyca/capture-server",
+  "version": "0.21.0",
+  "description": "Server half of the @neurologyca/capture SDK: Engine administration (users, enrolment, results), token source and Engine proxy, the upload receiver for recorded captures, and the processor client, webhook and tokenUrl handlers.",
+  "license": "SEE LICENSE IN LICENSE",
+  "author": {
+    "name": "Neurologyca Technologies Ltd.",
+    "email": "support@neurologyca.com"
+  },
+  "homepage": "https://devlab.neurologyca.com/docs/sdk/",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Neurologyca/capture-js.git",
+    "directory": "server"
+  },
+  "bugs": {
+    "url": "https://devlab.neurologyca.com/",
+    "email": "support@neurologyca.com"
+  },
+  "keywords": [
+    "neurologyca",
+    "server",
+    "proxy",
+    "token",
+    "upload",
+    "webhook",
+    "sdk"
+  ],
+  "type": "module",
+  "sideEffects": false,
+  "main": "./dist/index.cjs",
+  "module": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "node": {
+        "import": {
+          "types": "./dist/index.d.ts",
+          "default": "./dist/index.js"
+        },
+        "require": {
+          "types": "./dist/index.d.cts",
+          "default": "./dist/index.cjs"
+        }
+      },
+      "workerd": "./dist/index.js",
+      "worker": "./dist/index.js",
+      "browser": "./dist/browser-guard.js",
+      "default": "./dist/index.js"
+    },
+    "./node": {
+      "node": {
+        "import": {
+          "types": "./dist/node.d.ts",
+          "default": "./dist/node.js"
+        },
+        "require": {
+          "types": "./dist/node.d.cts",
+          "default": "./dist/node.cjs"
+        }
+      },
+      "browser": "./dist/browser-guard.js",
+      "default": "./dist/node.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "typesVersions": {
+    "*": {
+      "node": [
+        "./dist/node.d.ts"
+      ]
+    }
+  },
+  "files": [
+    "dist/*.js",
+    "dist/*.cjs",
+    "dist/*.d.ts",
+    "dist/*.d.cts",
+    "README.md",
+    "README.es.md",
+    "CHANGELOG.md",
+    "SECURITY.md"
+  ],
+  "engines": {
+    "node": ">=22.12"
+  },
+  "scripts": {
+    "build": "tsup",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "tsup": "^8.0.0",
+    "typescript": "^5.5.0",
+    "vitest": "^5.1.0"
+  },
+  "publishConfig": {
+    "access": "public"
+  }
+}

@@ -1,0 +1,142 @@
+Published at /legal/sdk-license/1.0/
+Links of the form /legal/<document> in this text refer to the pages of that name on Neurologyca DevLab.
+
+# Neurologyca SDK License
+
+Copyright (c) Neurologyca Technologies Ltd., 960 Market St. Unit 1209, San Francisco, CA 94102, United States ("Neurologyca"). All rights reserved.
+
+These terms apply to the Neurologyca software development kits published on npm as `@neurologyca/kodec`, `@neurologyca/capture` and `@neurologyca/capture-server`, and to related Neurologyca packages distributed with these terms (the "Software"): the source code, type declarations, documentation and any bundled copy of other Neurologyca software in the package in which these terms are distributed, in any form in which Neurologyca distributes them (npm package, archive, CDN file or download from a Neurologyca site). The Software is published so that anyone can read and evaluate it; installing or using it is allowed only as set out below. By installing or using the Software you accept these terms on your own behalf and on behalf of the organization you act for, and you confirm that you have authority to bind that organization. If you do not accept them, do not install or use the Software.
+
+## 1. Who may use the Software
+
+a) Anyone may download and read the Software to evaluate it.
+
+b) You may install and use the Software only if you, or the organization you act for, have an active Neurologyca DevLab account, on any plan including a free or trial plan, or a Written Agreement with Neurologyca that allows you to integrate its products. "Your Agreement" means the Neurologyca DevLab Terms of Service, published in DevLab at [/legal/terms](/legal/terms), together with the documents they incorporate, and any Written Agreement. A "Written Agreement" is an enterprise agreement, order form or service level agreement signed with Neurologyca. If the DevLab Terms of Service and a Written Agreement differ, the Written Agreement prevails. The features, limits and duration of each plan are set out in Your Agreement, and Neurologyca may enforce them in its services.
+
+c) The Software is intended for professional and business use by persons aged 18 or over acting for an organization. It is not offered to consumers.
+
+d) If your DevLab account and every Written Agreement have ended, your right to install and use the Software ends with them.
+
+## 2. What you may do
+
+Subject to these terms, Neurologyca grants you a limited, non-exclusive, non-transferable, non-sublicensable and revocable license to:
+
+a) install and use the Software to build, test, operate and maintain your own website or application, including its backend services, that adds material functionality beyond the Software and uses it to access Neurologyca's products and services under Your Agreement ("your Application");
+
+b) reproduce and distribute the Software, unmodified or in the form produced by standard build tools (bundling, minification, transpilation), only as an integrated part of your Application delivered to its end users, for example as part of the code a web page serves to a browser, and let your hosting, content delivery and other infrastructure providers store and serve those copies on your behalf;
+
+c) let contractors working on your Application use the Software for that purpose, under written obligations at least as protective of Neurologyca as these terms; contractors acquire no rights of their own; and
+
+d) make and keep copies of the Software in your own development and operations infrastructure, and in that of providers acting on your behalf, such as private package registries and mirrors, caches, continuous-integration systems, test environments and the hosting of your backend, only to support the uses above.
+
+End users of your Application receive no license to the Software beyond running it as part of your Application. Running your Application is not installing or using the Software for the purposes of these terms and does not require end users to accept them.
+
+## 3. What you may not do
+
+You may not, and may not allow anyone else to:
+
+a) use the Software for any purpose other than the purposes in section 2;
+
+b) (i) use the Software to supply data to any analysis service other than Neurologyca's; (ii) send the data the Software captures or produces (including facial landmarks, audio features, transcripts, recordings and other signals) anywhere other than to Neurologyca's services, except to your Application and to components operated by you or on your behalf that transport, receive, temporarily store or process that data only as strictly necessary to deliver it to Neurologyca's services (for example a proxy, an upload receiver or a processing server); or (iii) keep copies of that data beyond what is strictly necessary for that delivery, unless and to the extent Your Agreement or a written authorization from Neurologyca allows it, and then only under the data processing terms of Your Agreement. This section does not restrict the Indicators, Interpretations and other results that Neurologyca's services return to you, which are governed by Your Agreement;
+
+c) publish, distribute, sell, rent, lease, sublicense or otherwise make the Software available on its own, as a stand-alone library, toolkit or development component, or in any way other than as section 2 allows;
+
+d) modify the Software or create derivative works of it, other than the automated transformations of standard build tools in section 2(b);
+
+e) use the Software, or knowledge obtained from reading it, to build, replicate or train a product or service that competes with Neurologyca's, or use the Software or its code as training or fine-tuning data for any machine learning model without Neurologyca's written authorization;
+
+f) reverse engineer, decompile or disassemble the Software or Neurologyca's services or models, except to the extent that applicable law expressly permits it notwithstanding this restriction, including any mandatory right to achieve interoperability. Reading the published source code to build and maintain your Application is allowed;
+
+g) get around authentication, usage limits, metering, security measures or access controls of the Software or of Neurologyca's products or services, or reach any interface that your credentials are not meant for; or
+
+h) remove, obscure or change any copyright, license or proprietary notice in the Software.
+
+## 4. Responsible and lawful use
+
+a) Your use of the Software, and of any Application built with it, is subject to the Acceptable Use Policy published in DevLab at [/legal/aup](/legal/aup). This section summarizes some of its rules. If this section and the Acceptable Use Policy differ, the Acceptable Use Policy governs.
+
+b) You are responsible for your Application and for how it uses the Software. The Software runs on your end users' devices and in your systems; what it captures, where that data goes and how long it is kept depend on how your Application configures and uses it.
+
+c) The Software captures camera and microphone input, derives facial, voice and other data about people, which some laws treat as personal, biometric, health-related or otherwise sensitive data, and enables Neurologyca's services to produce indicators about people's emotional and cognitive state. For the processing carried out through your Application, the roles of each party, the instructions, the security measures and the data processing terms are those set out in Your Agreement, including the Data Processing Addendum published in DevLab at [/legal/dpa](/legal/dpa) and the Biometric and Emotion-Inference Addendum published in DevLab at [/legal/biometric-addendum](/legal/biometric-addendum). These terms do not change them.
+
+d) You alone decide whether, where and how you use Neurologyca's products, and you are solely responsible for doing so lawfully in every place where you use them, where the people whose data is captured are located and where the results are used. That includes having a valid legal basis and, where required, the informed consent of the people involved, in writing where the law so requires, obtained before any capture; informing them visibly before capture, including that an emotion recognition system is in use where the law requires it; carrying out any impact assessment the law requires; and complying with the laws on data protection, artificial intelligence and biometric and emotional data that apply to you.
+
+e) Where Regulation (EU) 2024/1689 (the "AI Act") or a similar law applies to your use, for example because you are established in the European Union or the output of your Application is used there: (i) you are the deployer of the system you build, with the obligations that law gives deployers; (ii) you may not use Neurologyca's products to infer the emotions of a natural person in the areas of workplace and education institutions, including during the recruitment, selection, evaluation or monitoring of workers or candidates and in any educational setting, except where that law expressly allows it for medical or safety reasons; and (iii) you may not use them to categorize people on the basis of biometric data to deduce or infer their race, political opinions, trade union membership, religious or philosophical beliefs, sex life or sexual orientation.
+
+f) In every country, you may not use the Software, or an Application built with it: to identify or verify the identity of a person; for covert surveillance or for capture without visible notice; to detect lies or assess credibility; to make a decision that produces legal effects on a person or similarly significantly affects them based solely on Neurologyca's indicators, without meaningful human review; or for any other use that is unlawful, discriminatory, deceptive or prohibited by the Acceptable Use Policy.
+
+g) Uses that the Acceptable Use Policy classifies as high-risk are allowed only where the applicable law allows them, and only if you meet the reinforced obligations that the Acceptable Use Policy sets for them, under your sole responsibility.
+
+h) Some uses may be lawful in some countries and prohibited in others. Checking this before you use Neurologyca's products is your responsibility.
+
+i) Keep your API Keys and other credentials secret. Do not ship an account key to end users' browsers; the Documentation describes how to keep it in your backend.
+
+## 5. Third-party components
+
+At runtime the Software may download and run third-party software and models, for example Google MediaPipe and its models, Hugging Face transformers.js, ONNX Runtime Web, the Whisper and Silero VAD models, from public content delivery networks unless you configure your own hosting. They are not part of the Software and are not licensed under these terms. Their authors provide them under their own licenses, which govern your use of them. Neurologyca lists them, with their licenses, in the Third-Party Notices published in DevLab at [/legal/notice](/legal/notice). You are responsible for checking the distribution and privacy obligations those components create in your deployment, including when you host them yourself.
+
+## 6. Indemnity
+
+You will defend, indemnify and hold harmless Neurologyca and its affiliates, officers, employees and agents against any claim, fine, penalty, loss or cost (including reasonable legal fees) arising from your Application, or from your use of the Software or of Neurologyca's products in breach of these terms, of Your Agreement or of applicable law, including section 4. This indemnity does not cover the part of any loss caused by Neurologyca's own breach of its obligations.
+
+## 7. Ownership, other materials and confidentiality
+
+a) The Software is licensed, not sold. Neurologyca keeps all rights, title and interest in it. You keep the rights you have in your Application and your data. Names and logos of Neurologyca and its products are trademarks of Neurologyca; these terms grant no right to use them, and no right under any patent, model or confidential material beyond the rights expressly granted.
+
+b) These terms do not grant you any right to Neurologyca's services, models or other materials; those are governed by Your Agreement.
+
+c) The Software is published and is not confidential information of Neurologyca. Everything else you receive through your account or Your Agreement keeps the confidentiality terms that apply to it.
+
+d) If anything in these terms conflicts with Your Agreement, Your Agreement prevails, except that sections 10 and 11 of these terms govern Neurologyca's liability for the Software as distributed under these terms.
+
+## 8. Feedback
+
+If you send Neurologyca suggestions or feedback about the Software, Neurologyca may use them without any obligation to you.
+
+## 9. Suspension and termination
+
+a) This license ends automatically when your DevLab account and every Written Agreement have ended.
+
+b) If you materially breach these terms, Neurologyca may notify you, and if the breach is capable of remedy and you have not remedied it within 30 days of that notice, this license ends.
+
+c) Neurologyca may suspend this license, or end it by notice, with immediate effect where your use of the Software creates a serious risk to the security or integrity of Neurologyca's products or services, to other customers or to any person, where it is unlawful or prohibited by section 3 or by the Acceptable Use Policy, or where a court or authority requires it.
+
+d) When this license ends, stop using the Software and stop distributing it, including as part of your Application, and delete all copies, except copies in routine backups until they are overwritten and copies you must keep by law. Any period to wind down Applications already deployed to end users applies only if a Written Agreement provides for it.
+
+e) Sections 3 to 8 and 10 to 13 survive the end of this license.
+
+## 10. Warranties
+
+a) THE SOFTWARE IS PROVIDED FREE OF CHARGE AND "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NON-INFRINGEMENT, EXCEPT FOR ANY WARRANTY THAT CANNOT BE EXCLUDED UNDER APPLICABLE LAW. NEUROLOGYCA DOES NOT WARRANT THAT THE SOFTWARE IS ACCURATE, COMPLETE OR FREE OF ERRORS, OR THAT IT WILL WORK ON ANY GIVEN DEVICE OR BROWSER. PERFORMANCE FIGURES IN THE DOCUMENTATION ARE INDICATIVE MEASUREMENTS ON SPECIFIC DEVICES AND ARE NOT A GUARANTEE. THE DOCUMENTATION IS NOT LEGAL ADVICE.
+
+b) This applies on every plan, including free and trial plans. Any warranty, service level or support commitment for Neurologyca's commercial services is given only in a Written Agreement, under the terms stated there.
+
+## 11. Limitation of liability
+
+a) TO THE FULLEST EXTENT PERMITTED BY APPLICABLE LAW, NEUROLOGYCA AND ITS AFFILIATES, LICENSORS AND SUPPLIERS SHALL NOT BE LIABLE, UNDER ANY THEORY OF LIABILITY (CONTRACT, WARRANTY, TORT INCLUDING NEGLIGENCE, STRICT LIABILITY OR OTHERWISE), FOR ANY LOSS OR DAMAGE ARISING OUT OF OR IN CONNECTION WITH THE SOFTWARE OR ITS USE, INCLUDING DIRECT, INDIRECT, INCIDENTAL, SPECIAL, CONSEQUENTIAL, EXEMPLARY OR PUNITIVE DAMAGES AND LOSS OF DATA, PROFITS, REVENUE, BUSINESS OR GOODWILL, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGES. THE SOFTWARE IS PROVIDED FREE OF CHARGE, AND YOU USE IT AT YOUR OWN RISK.
+
+b) IF, NOTWITHSTANDING SECTION 11(a), NEUROLOGYCA IS HELD LIABLE IN CONNECTION WITH THE SOFTWARE, ITS TOTAL AGGREGATE LIABILITY UNDER OR IN CONNECTION WITH THESE TERMS, FOR ALL CLAIMS TOGETHER, SHALL NOT EXCEED ONE HUNDRED US DOLLARS (US$100). THE NUMBER OF CLAIMS OR CLAIMANTS SHALL NOT ENLARGE THIS LIMIT. THESE LIMITATIONS ARE AN ESSENTIAL BASIS ON WHICH NEUROLOGYCA PROVIDES THE SOFTWARE FREE OF CHARGE AND APPLY EVEN IF ANY REMEDY FAILS OF ITS ESSENTIAL PURPOSE.
+
+c) Nothing in these terms excludes or limits any liability that cannot be excluded or limited under applicable law, including liability for fraud or fraudulent misrepresentation, willful misconduct, gross negligence where the law does not allow it to be limited, death or personal injury caused by negligence, or, where the law so requires, breach of an obligation essential to these terms, in which case liability is limited to the foreseeable damage typical of such terms. Where applicable law allows liability to be limited but not excluded, section 11(b) applies.
+
+d) This section 11 covers only the Software as distributed under these terms. Neurologyca's liability relating to its services and products and to anything else provided under Your Agreement is governed by Your Agreement. The limit in section 11(b) is separate from, and not cumulative with, any limit in Your Agreement; where a claim concerns both the Software and Neurologyca's services, Your Agreement governs.
+
+## 12. General
+
+a) Assignment. You may not assign or transfer these terms, or any rights under them, without Neurologyca's written consent. Neurologyca may assign them to an affiliate or to a successor of the business to which the Software relates.
+
+b) Export and sanctions. You confirm that you are not, and do not act for, a person or entity subject to sanctions or export restrictions of the United States, the European Union or the United Kingdom that would prohibit you from receiving the Software, and you will comply with those laws in using and distributing it.
+
+c) Severability and waiver. If any part of these terms is held invalid or unenforceable, the rest remains in force and that part is replaced by a valid one as close as possible to its purpose. A failure to enforce a term is not a waiver of it.
+
+d) Entire agreement. These terms and Your Agreement are the entire agreement about the Software and replace any earlier terms about it.
+
+e) Notices. Neurologyca gives notices through your DevLab account, by email to the address of your account or through the contact channels of Your Agreement. You give legal notices to Neurologyca at info@neurologyca.com. Technical support is available at support@neurologyca.com.
+
+f) Language. These terms are written in English. Any translation is provided for convenience only; if they differ, the English text prevails.
+
+g) Changes. Neurologyca may publish new versions of these terms. A new version applies to the versions of the Software distributed with it; earlier versions of the Software keep the terms they were distributed with. However, where Your Agreement incorporates the current version of these terms, that version applies to your use of any version of the Software, including copies you installed earlier, from the date and with the notice that Your Agreement provides for changes.
+
+## 13. Governing law and disputes
+
+These terms are governed by the laws of the State of California, United States, without regard to its conflict of laws rules. Where Your Agreement sets the governing law, the forum or a dispute resolution procedure (including arbitration) for disputes with Neurologyca, that law, forum and procedure apply to any dispute arising from or related to these terms. Otherwise, any such dispute is subject to the exclusive jurisdiction of the state and federal courts located in San Francisco County, California. None of this deprives you of the protection of any mandatory rule of the law that would otherwise apply, including any right to bring proceedings in another forum.
