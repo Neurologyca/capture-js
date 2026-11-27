@@ -1,6 +1,6 @@
 {
   "name": "@neurologyca/capture-server",
-  "version": "0.22.0-rc.0",
+  "version": "0.21.0",
   "description": "Server half of the @neurologyca/capture SDK: Engine administration (users, enrolment, results), token source and Engine proxy, the upload receiver for recorded captures, and the processor client, webhook and tokenUrl handlers.",
   "license": "SEE LICENSE IN LICENSE",
   "author": {
@@ -14,7 +14,7 @@
     "directory": "server"
   },
   "bugs": {
-    "url": "https://github.com/Neurologyca/.github/blob/main/SUPPORT.md",
+    "url": "https://devlab.neurologyca.com/",
     "email": "support@neurologyca.com"
   },
   "keywords": [

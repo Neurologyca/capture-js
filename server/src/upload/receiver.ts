@@ -6,7 +6,6 @@ import { createMediaHandler } from './media'
 import { createReceiverHandler } from './routes'
 import { EXP, signVideo } from './signedUrl'
 import type { UploadState } from './storage'
-import { trimTrailingSlashes } from '../trailingSlashes'
 
 export interface UploadReceiver {
   
@@ -91,7 +90,7 @@ export function createUploadReceiver(opts: CreateUploadReceiverOptions): UploadR
       if (!Number.isSafeInteger(Number(exp)) || !EXP.test(exp)) {
         throw new TypeError('receiver.signedUrl: ttlMs puts the expiry past the safe integer range')
       }
-      return `${trimTrailingSlashes(baseUrl)}/${id}/video?exp=${exp}&sig=${await signVideo(ctx.urlSecret!, id, exp)}`
+      return `${baseUrl.replace(/\/+$/, '')}/${id}/video?exp=${exp}&sig=${await signVideo(ctx.urlSecret!, id, exp)}`
     },
     async manifest(id) {
       const c = await committed(id, 'receiver.manifest')

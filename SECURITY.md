@@ -6,16 +6,13 @@ Please do not open a public issue for a security problem. Report it privately, i
 
 - **GitHub private vulnerability reporting**: use the "Report a vulnerability" button of the Security tab of this
   repository.
-- **Email**: `security@neurologyca.com`, with "Security" in the subject.
+- **Email**: `support@neurologyca.com`, with "Security" in the subject.
 
-Include the version of the package, what you observed, how to reproduce it, and the impact you expect. Please
-do not include personal, face or voice data, credentials or tokens in reports: describe them instead.
+Include the version of the package, what you observed, how to reproduce it, and the impact you expect. Do not include
+real biometric data, credentials or tokens: describe them instead.
 
 We acknowledge a report within **5 business days** and keep you informed until it is resolved. We ask that you keep the
 report private until a fixed version is out.
-
-The organization's security policy, which prevails over this one, is at
-https://github.com/Neurologyca/.github/blob/main/SECURITY.md.
 
 ## Supported versions
 

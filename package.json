@@ -1,6 +1,6 @@
 {
   "name": "@neurologyca/capture",
-  "version": "0.47.0-rc.0",
+  "version": "0.46.1",
   "description": "Embeddable webcam capture SDK for the Neurologyca Engine (headless core).",
   "license": "SEE LICENSE IN LICENSE",
   "author": {
@@ -13,7 +13,7 @@
     "url": "git+https://github.com/Neurologyca/capture-js.git"
   },
   "bugs": {
-    "url": "https://github.com/Neurologyca/.github/blob/main/SUPPORT.md",
+    "url": "https://devlab.neurologyca.com/",
     "email": "support@neurologyca.com"
   },
   "keywords": [

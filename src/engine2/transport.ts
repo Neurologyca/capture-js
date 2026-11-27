@@ -222,8 +222,6 @@ export class Engine2Transport {
       .map((s) => ({
         order: typeof s.order === 'number' ? s.order : 0,
         type: String(s.type ?? ''),
-        
-        pid: typeof s.pid === 'string' && s.pid !== '' ? s.pid : null,
         description: typeof s.description === 'string' ? s.description : null,
         category: typeof s.category === 'string' ? s.category : null,
         
@@ -583,9 +581,6 @@ export class Engine2Transport {
       mediaId?: string
       
       
-      stepPid?: string
-      
-      
       framesJson?: string
       signal?: AbortSignal
     },
@@ -612,7 +607,6 @@ export class Engine2Transport {
       
       ...(opts.captureId !== undefined ? { captureId: opts.captureId } : {}),
       ...(opts.mediaId !== undefined ? { mediaId: opts.mediaId } : {}),
-      ...(opts.stepPid !== undefined ? { stepPid: opts.stepPid } : {}),
       ...(opts.sttCutBy !== undefined ? { sttCutBy: opts.sttCutBy } : {}),
       ...(opts.sttByStep !== undefined ? { sttByStep: opts.sttByStep } : {}),
     }

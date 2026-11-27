@@ -6,7 +6,6 @@ import {
   type TokenCache,
 } from './http'
 import { errorResponse, retryAfterHeader } from './httpCommon'
-import { trimTrailingSlashes } from './trailingSlashes'
 
 
 
@@ -42,7 +41,7 @@ export function createTokenSource(opts: CreateTokenSourceOptions): TokenSource {
   const mintTimeoutMs = assertMintTimeout(opts.mintTimeoutMs, 'createTokenSource')
   const margin = opts.refreshMarginMs ?? 60_000
   if (!Number.isFinite(margin) || margin < 0) throw new TypeError('createTokenSource: refreshMarginMs must be a number >= 0')
-  const base = trimTrailingSlashes(opts.baseUrl)
+  const base = opts.baseUrl.replace(/\/+$/, '')
   const doFetch = opts.fetch ?? fetch
   const cache = opts.cache
   const cacheMs = Math.min(TOKEN_CACHE_TIMEOUT_MS, Math.floor(mintTimeoutMs / 2))

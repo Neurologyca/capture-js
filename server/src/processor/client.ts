@@ -2,7 +2,6 @@
 import { assertServerEnvironment } from '../guard'
 import { assertEngineBaseUrl, assertServiceUrl, parseRetryAfterMs, safeBody } from '../http'
 import { isRecord } from '../httpCommon'
-import { trimTrailingSlashes } from '../trailingSlashes'
 import { PROCESSOR_INTERPRETATIONS, type ProcessorInterpretation } from './webhookHandler'
 
 
@@ -226,7 +225,7 @@ export function createProcessorClient(opts: CreateProcessorClientOptions): Proce
   assertServiceUrl(opts?.url, 'createProcessorClient', 'url', { allowInsecure, base: true })
   const jobUrl = (who: string, field: string, v: unknown) => assertServiceUrl(v, `ProcessorClient.${who}`, field, { allowInsecure })
   if (typeof opts.apiKey !== 'string' || opts.apiKey === '') throw new TypeError('createProcessorClient: apiKey is required')
-  const base = trimTrailingSlashes(opts.url)
+  const base = opts.url.replace(/\/+$/, '')
   const doFetch = opts.fetch ?? fetch
   const timeoutMs = opts.timeoutMs ?? PROCESSOR_TIMEOUT_MS
   if (typeof timeoutMs !== 'number' || !Number.isFinite(timeoutMs) || timeoutMs <= 0 || timeoutMs > MAX_TIMER_MS) {

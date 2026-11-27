@@ -54,11 +54,6 @@ export const CONFLICT_REASONS = [
   
   
   'CAPTURE_CANCELLED',
-  
-  
-  
-  
-  'ATTEMPT_COMPLETE',
 ] as const
 export type ConflictReason = (typeof CONFLICT_REASONS)[number]
 

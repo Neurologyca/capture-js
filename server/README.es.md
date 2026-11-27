@@ -124,15 +124,6 @@ en el webhook):
   `reAnalyze`, ni `audience`, ni `step`) y `ownsAll` (la comprobación de dueño, `userProtocol` y `user`, para su
   `authorize`). Plazos del proxy: `ANALYZE_TIMEOUT_MS` (300 s, `POST /analyze`), `PROXY_TIMEOUT_MS` (120 s, el resto;
   el SSE no tiene plazo total) y `proxyTimeoutMs(spec)`, que dice cuál toca a una ruta.
-- **Experimental: `createEngineProxy({ participant: true })`**, para una página que usa la persona capturada, que no
-  debe leer sus propias mediciones. Por defecto `false` (todas las rutas como sin ella); un valor que no es booleano es
-  un `TypeError`. Con `true`, `results`, `analyze` y `analyze-stream` responden 403 `E_ROUTE_CLOSED` sin llamar a
-  `authorize` ni al Engine, y en `/process-kpn-emo` un `triggerAnalysis` (con cualquier grafía) que no sea `false` se
-  reescribe a `false` antes de reenviarlo: la captura entra entera, la interpretación no se pide. La primera
-  reescritura se avisa una vez por `onError`, con `{ piece: 'proxy', route: 'frames' }`. El stream no se toca, y
-  `baseline-get` y `baseline-post` siguen abiertas: si tu backend pide por su cuenta una interpretación de esa sesión,
-  su `constellation.complete` sigue llegando a la página por el stream. En el navegador, captura con
-  `captureProtocol({ results: 'skip' })` y lee los resultados desde tu backend (`admin.getResults`).
 - **Receptor de subidas:** `createUploadReceiver` (el receptor de `uploadRecording`: `handler`, `mediaHandler`,
   `signedUrl`, `manifest`, `notify`, `markNotified`, `pendingNotifications`, `remove`, `sweep`). Sus errores:
   `UploadBusyError` (`E_BUSY`, con `reason`: `'lease'` si otro proceso tiene el lease de la captura, `'reentrant'` si
@@ -148,8 +139,7 @@ en el webhook):
   `createProcessorTokenHandler`): opcional, `(error, { piece, route?, captureId? }) => void`
   (el tipo del contexto es `HandlerErrorContext`; el de la función, `HandlerErrorHook`). Se llama con cada error que
   la pieza convierte en un 5xx —nunca con el cuerpo de la petición ni con un token—, y lo que haga o lance no cambia
-  la respuesta. Sin él, esos 500 y 503 no dejan rastro en ningún sitio: regístralos ahí. Con
-  `participant: true` el proxy también lo llama una vez, la primera vez que reescribe un `triggerAnalysis`.
+  la respuesta. Sin él, esos 500 y 503 no dejan rastro en ningún sitio: regístralos ahí.
 - **Procesador:** dos variantes, con las mismas piezas. Con el **servicio de Neurologyca** (por defecto, donde tu
   DevLab lo ofrece), `PROCESSOR_URL` y la IP de salida vienen de la consola de DevLab; `PROCESSOR_API_KEY` y
   `PROCESSOR_SECRET` los revela el equipo de administración de tu organización en `/account`, y «Incluir mi key y las credenciales del procesador»,

@@ -53,10 +53,6 @@ export interface PlanStep {
   type: string
   
   
-  /** The step's public id in the Engine's script. `null` when the Engine does not send it. */
-  pid?: string | null
-  
-  
   
   description: string | null
   category: string | null
@@ -190,9 +186,6 @@ export type ProtocolErrorCode =
   | 'E_RESULTS_TIMEOUT' | 'E_RESULTS_EMPTY' | 'E_INTERPRETATION_TIMEOUT'
   
   
-  | 'E_RESULTS_FORBIDDEN'
-  
-  
   | 'E_ANALYSIS_IN_PROGRESS'
   | 'E_PROCESSING' | 'E_FRAMES_DISCARDED' | 'E_UPLOAD_FAILED' | 'E_STEP_LOST'
   
@@ -312,23 +305,7 @@ export interface ProtocolInterpretationDetailsEvent {
 
 
 
-export interface ProtocolWarningEvent {
-  code: string
-  /** @deprecated The Engine no longer computes it and stops sending `hci.warning`; warnings with criteria come as micro-interventions (`interruption.offered`). Still delivered while it arrives. */
-  hci?: string
-  message: string
-  stepOrder?: number
-  captureId?: string
-  cut?: unknown
-  blocker?: SttBlocker
-  stage?: StartupStage
-  subStage?: StartupSubStage
-  reason?: StartupFailReason | 'release' | 'pagehide' | 'replaced' | 'abort' | 'unusable' | 'stale' | 'already-adopted'
-  part?: 'face' | 'speech'
-  fields?: string[] | null
-  messageKey?: StartupMessageKey
-  userMessage?: string
-}
+export interface ProtocolWarningEvent { code: string; hci?: string; message: string; stepOrder?: number; captureId?: string; cut?: unknown; blocker?: SttBlocker; stage?: StartupStage; subStage?: StartupSubStage; reason?: StartupFailReason | 'release' | 'pagehide' | 'replaced' | 'abort' | 'unusable' | 'stale' | 'already-adopted'; part?: 'face' | 'speech'; fields?: string[] | null; messageKey?: StartupMessageKey; userMessage?: string }
 
 
 

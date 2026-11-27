@@ -1163,7 +1163,7 @@ await session.stop()      // closes the session, waits for the results and asks 
 **The order is strict and none is skipped.** A gap in the numbering leaves the step waiting
 forever while every response is still 202. `session.plan` gives you the steps already sorted
 by `order` — the server does not guarantee they come sorted, and which one is last decides where the
-`triggerAnalysis` goes. With `stepOrder: 'any'` (experimental) that changes: §3.7.
+`triggerAnalysis` goes.
 
 ### 3.2 · `stop()` and its `CaptureOutcome`
 
@@ -1521,7 +1521,7 @@ The errors of `captureBaseline()` are in the table of §7.2, next to `BaselineRe
 All the options of `createProtocolClient` and of `captureProtocol`, with their defaults, are in
 [`SDK-OPTIONS.md`](SDK-OPTIONS.md). Here, the ones that change a capture's behaviour in a way the table does not
 show: which media was shown, capturing without interpretation, capturing from a file, the throttled tab, what happens
-after a failure, long captures, how much was transcribed, a capture token in the browser and reloading the page.
+after a failure, long captures and how much was transcribed.
 
 #### Saying which media was shown
 
@@ -1544,11 +1544,9 @@ The SDK sends it as `mediaId` in **every** packet of that step, and the Engine u
   during a reading step with no media of its own and belongs to the answer one, it is declared in `answer.start()`.
 - **Only that step's pids are accepted**: those of `media[].pid` or, in a cyclic step, those of
   `phases[].mediaPid`. Any other throws `MediaUnknownError` (§7.2) **before** touching anything, and the
-  step stays open to a correct `start()`. The SDK checks it before sending because the Engine may not:
-  depending on the Engine, a pid that is not that step's is either accepted with a 202 — and the Engine keeps the
-  **first** one it receives, so a wrong pid would label the analysis with a question nobody asked, forever — or
-  refused with a 400 `KPN-EMO-MEDIA-MISMATCH`, which the SDK reports as `MediaUnknownError` and which invalidates the
-  capture. Only the check before sending leaves the step, and the capture, alive.
+  step stays open to a correct `start()`. The SDK checks it because nobody else would: the Engine
+  only checks that the pid exists, never that it is that step's, and keeps the **first** one it receives — a wrong
+  pid would label the analysis with a question nobody asked, forever and with a 202.
 - **It is declared once, in `start()` or `run()`.** `end()` does not accept it: two places would allow saying
   one thing on open and another on close, and the Engine would keep the first.
 - **Undeclared**, with more than one media and no phases, the `step.media-undeclared` warning (§7.4) comes out with
@@ -1764,65 +1762,6 @@ arrives in the next one's `onTranscript` (see [`TRANSCRIPTION-AND-BUNDLERS.md`](
 when that next one is a step that does not transcribe** (`transcribeSteps` excluded it): you will see text with
 the `stepOrder` of a step in which nobody was supposed to speak. To reattribute it use each element's
 `startMs`/`endMs` against `SessionReport.steps`, never `stepOrder`.
-
-#### A capture token in the browser
-
-The usual path carries no token in the browser (§2.1). If your backend mints a capture token instead (`POST /token/capture`,
-with the API key), one that only serves that capture, and hands it to the page through `getToken`, the capture needs
-what the developer token does not:
-
-- **The token's `captureId`, in `captureProtocol({ captureId })`.** Without it the SDK mints another one, and the Engine
-  rejects every packet.
-- **A new token, with a new `captureId`, on every page load** (below, «Reloading the page»).
-- **No `query`**: the Engine does not accept `PATCH /query` with a capture token.
-- **The cadence guard fails closed.** On a protocol with a cadence between positions, from the second position on,
-  `captureProtocol` rejects with `E_CADENCE_UNKNOWN` (§7.2): with that token the guard cannot verify it. Check the
-  cadence from your backend before handing out the token; `dangerouslyIgnoreCadence` skips the guard, on your own
-  responsibility.
-- **It lasts 30 minutes**, and then the Engine cuts its stream: your `getToken` must return a new one when asked (the
-  SDK asks again after a 401), and the SDK reconnects the stream.
-- **With `scope: participant`** the token may not read results: capture with `results: 'skip'` (§3.7);
-  `retrieveResults` answers 403 with it. The stream stays open to it: an interpretation requested elsewhere (by your
-  backend, say) still reaches the page as `constellation.complete` through the stream.
-
-#### Reloading the page
-
-Reloading in the middle of a capture is **starting a new capture**: a new `captureId` (and, with a capture token, a new
-token), from step 1. Its first packet closes the attempt left open, as a restart of the client. Reusing the same
-`captureId` while that session is alive does not fail, and that is the problem: a step already sent ends up with pieces
-of both attempts, with no error, and `stop()` ends in `timeout` because the session is not new. Continuing half-way is
-not offered yet. If the previous attempt was already in `processing` (after a Final), what happens depends on the
-`captureId`:
-- **A new `captureId` (the normal reload):** the capture does not wait. `onWarning` gives `session.restarted-over-open`,
-  the previous attempt is closed when the first packet arrives, and the new capture goes on from step 1.
-- **The same `captureId`:** `captureProtocol` still rejects with `SessionDirtyError` (`E_SESSION_DIRTY`), now with a
-  message that says so: mint a new `captureId`. Without one, the rejection lasts until 300 s after its last packet; there
-  is no way out from the browser: your backend closes it with the Engine's `/cancel` and the API key. `/cancel` does not
-  protect a complete attempt: it closes the open attempt even if it is complete and still being computed (the case
-  below). Pass it `?captureId=` with the `captureId` you reused, so that it closes nothing if another capture holds the
-  position.
-- **No `captureId` on the previous attempt** (a client that did not send one left it): `captureProtocol` rejects with
-  `SessionDirtyError`, as before, until 300 s after its last packet. A restart over it would mix both captures in one
-  session.
-- **The previous attempt was already complete and is still being computed:** the Engine protects it and the new capture
-  ends with `E_CONFLICT` and `reason: 'ATTEMPT_COMPLETE'` (the table of §7.3). It comes with the first packet of the new
-  capture, not at the start: a few seconds into step 1, or at its end if the step is short (with `stepOrder: 'any'`, when
-  the next step opens). By then the person is already being captured. Tell the person it was already finished, read its
-  results when it is done and do not retry the capture.
-- **The previous attempt is a recording being processed** (record mode): the page cannot tell it from a live attempt
-  beforehand. The warning is given and the camera opens, and then `captureProtocol` rejects with `ProtocolConflictError`
-  `reason: 'POSITION_RESERVED'` (§7.3), after letting go of the camera. Wait until the recording has been processed:
-  `discardPending: true` is for a recording that is waiting or being sent, not for one being processed.
-
-Whenever a capture starts while the position has an attempt open (in `sending`, whatever `captureId` it carries, or
-another capture's in `processing`), every `/cancel` the SDK sends (an `abort()`, a lost camera, a failed send) carries
-`?captureId=` with this capture's id, so it never closes the previous attempt, even once that attempt is complete and
-being computed. Only a capture that starts with no attempt open sends its `/cancel` without it. `createEngineProxy`
-forwards that query string; a proxy of your own must forward it on `/cancel` too, or that cancel closes the previous
-attempt, complete or not.
-
-A known limit: against an Engine that does not protect that attempt yet, a reload in that interval closes it as
-restarted, and that whole capture is lost. With `stepOrder: 'any'`, also §3.7 (the held Final, and restarting from step 1).
 
 ### 3.5 · The event stream (`/stream`)
 
@@ -2443,108 +2382,6 @@ answer). A device without a WebGPU adapter can do the capture and not recognise 
 the `Version/` token tells the real version. That is why the report carries, next to `userAgent`, `uaVersionToken`
 (`Version/…`, or `CriOS/…`, `FxiOS/…` and `EdgiOS/…` in Chrome, Firefox and Edge for iOS). If you group by version when you analyse the reports, read that one. The
 SDK decides nothing by the user agent.
-
-### 3.7 · Experimental
-
-**Experimental.** The options of this section are not frozen and may change; test them against your Engine before
-capturing real people. None of them changes anything if you do not pass it: without them, the capture is the one of
-§3.1 to §3.6. Their rows are in [`SDK-OPTIONS.md`](SDK-OPTIONS.md) §3 and §7.
-
-#### `results: 'skip'`: closing a capture without reading its results
-
-For a page used by the person being captured, who must not read their own measurements. Their token may close the
-capture but not read results: a capture token minted with `scope: participant` (with it, `/results` answers 403, and so
-does `client.retrieveResults`), or your proxy with `participant: true` (below). With
-`captureProtocol({ results: 'skip', triggerAnalysis: false })` the capture ends in `complete` as soon as the Engine
-reports the session `completed`, without reading `/results`: `stop()` returns `hcis`, `hcisByStep` and `frameCount`
-as `null`, and there is no `onResult`. Your backend reads the results afterwards (`admin.getResults`).
-`'skip'` requires `triggerAnalysis: false`: any other value throws `UnknownOptionError` before anything is touched.
-
-⚠️ **`complete` needs a session created after the capture started.** A page reloaded with the same `captureId` reuses
-the session that already existed, it is never seen as new, and the capture ends in `timeout` even if it is whole. Pass a
-new `captureId` on every page load (§3.4, «Reloading the page»).
-
-**The recognised 403.** With `results: 'fetch'` (the default) and a token that may not read results, `/results`
-answers 403. When the SDK recognises it —the Engine's `CAPTURE_TOKEN_SCOPE`, which it also gives to an ordinary capture
-token outside its scope (another mechanic or another capture), or your proxy's `E_ROUTE_CLOSED`— it stops at once with
-`E_RESULTS_FORBIDDEN` (`recoverable: false`, not retried; §7.1). On `/analyze*`, the same 403 gives the
-`analysis.out-of-token-scope` warning. Any other 403 is read as before.
-
-**The proxy for the participant: `participant`.** `createEngineProxy({ participant: true })` closes `results`,
-`analyze` and `analyze-stream` with a 403 `E_ROUTE_CLOSED` and never lets a packet ask for the interpretation; the
-details are in the README of `capture-server`. It does not touch the stream: if your backend asks
-for an interpretation of that session, its `constellation.complete` still reaches the page through the stream.
-
-#### `stepOrder: 'any'`: the steps in the order you present them
-
-⚠️ **Not recommended yet.** Until the Engine deploys its fix, a session whose steps did not run in the plan's order gets
-no session HCIs, and an interpreted protocol receives a poorer interpretation. With `'strict'` (the default) nothing
-changes.
-
-With `captureProtocol({ stepOrder: 'any' })` you open any step of the plan by its `order`, once each; a step outside
-the plan, or one that already ran, throws `StepSequenceError` as always. The `mediaPid` you declare is checked against
-the step you open (`E_MEDIA_UNKNOWN`). The SDK gives you `PlanStep.pid` and `order`; the key from your blocks to the
-script's steps is **yours**, the SDK cannot guess it. Every packet of a step carries its `PlanStep.pid` as `stepPid`.
-
-**Optional steps.** `stop()` accepts steps that did not run if all of them are `optional: true` in the plan; a
-mandatory one still throws `PlanIncompleteError`, and so does a step left open. Finishing without the optional ones
-needs an Engine that accepts the declared count (today only its development environment): without it, `stop()` ends
-in `timeout` with no other signal.
-
-**The Final is held.** `end()` (and `run()`) sends the step's partial packets and **holds its Final**, because only
-the next call says whether it was the last one. It leaves with the next `start()` or `run()`, as an ordinary Final, or
-with `stop()`, which closes the mechanic with it; `step-complete` arrives when it is accepted, not when it is held. So:
-
-- **`end()` no longer means «the step went in».** A failure of the held Final comes out in the call that sends it, the
-  next `start()` or `stop()`, with the `stepOrder` of the held step, not of the one that opens: a usage error is
-  thrown from that call (`MediaUnknownError`, `StepSequenceError`); a sending failure arrives through `onError` with
-  the status `invalidated`, and the call fails with `SessionInvalidError` (or `stop()` ends like any invalid session).
-  A step shorter than 5 s only has its Final: all of it is sent later.
-- **Call `stop()` at once after the last `end()`.** More than 300 s later, the closing Final arrives after the Engine
-  has given up the session: a 409.
-- **Closing the tab between the last `end()` and `stop()` loses the whole capture**: the closing Final never leaves,
-  and nothing rescues it on `pagehide`. It is a limit of this mode.
-- **A camera lost with a Final held and no step open** does nothing at once: `stop()` closes normally with the held
-  Final, and the next `start()` discards it, emits `E_CAPTURE_LOST` with the `stepOrder` of the step it refused to
-  open, and fails with `SessionInvalidError`.
-- **Reloading with a Final held**: the held step stays without its Final in the Engine. It is only mended if you present
-  that step again; if someone resumes half-way, the session never closes and dies of inactivity.
-- **Restarting needs the first step presented to be step 1.** A new `captureId` over a session still alive whose first
-  step presented is not step 1 is a 409 with `restartRequired: true`, as before, and the old attempt
-  also stays alive for 300 s more.
-
-```ts runnable
-import { createProtocolClient, type PlanStep } from '@neurologyca/capture'
-
-const client = createProtocolClient({
-  baseUrl: '/engine',
-  taxonomy: { contextId: 'your_context_id' },
-  onError: (e) => console.error(e.code, e.stepOrder, e.message),
-})
-
-// Your own key from your blocks to the script's steps: here, each block names the pid of its step.
-type Block = { stepPid: string; durationMs: number }
-const stepOf = (steps: readonly PlanStep[], b: Block): PlanStep | undefined => steps.find((s) => s.pid === b.stepPid)
-
-// Only from the person's click, after consent (PRIVACY §8): this call opens the camera.
-async function captureInYourOrder(userProtocolId: string, protocolMechanicId: string, blocks: readonly Block[]) {
-  const session = await client.captureProtocol({
-    userProtocolId, protocolMechanicId, source: { type: 'webcam' },
-    captureId: crypto.randomUUID(),   // a new one on every page load
-    stepOrder: 'any',                 // experimental, not recommended yet
-    results: 'skip',                  // experimental: needs triggerAnalysis: false
-    triggerAnalysis: false,
-  })
-  for (const b of blocks) {
-    const step = stepOf(session.plan.steps, b)
-    if (!step) throw new Error(`no step with pid ${b.stepPid} in this plan`)
-    await session.step(step.order).run({ durationMs: b.durationMs })   // its Final is held until the next step or stop()
-  }
-  return session.stop()               // at once: it sends the held Final and closes the mechanic
-}
-```
-
-The block above only builds the client: `captureInYourOrder` is what you call from the button.
 
 ## 4 · Recording with upload
 
@@ -3358,7 +3195,6 @@ same reason with the rest of the data, typed — see its row below).
 | `E_PROCESSING` | The Engine reported a processing error over the SSE | The session is invalidated. Partial results are emitted anyway if some attempt managed to complete |
 | `E_RESULTS_TIMEOUT` | `outcomeDeadlineMs` (240 s by default) passed since the last `Final` without a completed attempt appearing. **It is not a loss**: the Engine accepted the capture and is still processing it, and in long captures it is normal (see «Long captures» in §3.4). A capture given up for lost can arrive whole hours later | **Do not recapture**: you would spend another position and the measurement is already in the Engine. Recover it later with `client.retrieveResults(userProtocolId, protocolMechanicId)` —or `admin.getResults` from your backend—, so **store those two ids outside the tab**: without them, closing it does lose the measurement. For long captures, raise `outcomeDeadlineMs` |
 | `E_RESULTS_EMPTY` | The attempt completed and `/results` stayed empty | This is a real failure. Store the pair and report it |
-| `E_RESULTS_FORBIDDEN` | `GET /results` answered a 403 the SDK recognises: the Engine's `CAPTURE_TOKEN_SCOPE` (this token may not read results, or it is a capture token outside its scope) or your proxy's `E_ROUTE_CLOSED`. `recoverable: false` and **it is not retried**: no new read fixes a token that may not read. Any other 403 (your proxy's `E_FORBIDDEN`, an unknown body) is still a failed read, re-read until the deadline (`E_HTTP`). The session goes on as without results: with `triggerAnalysis: false` it ends `timeout`; otherwise it still waits for the interpretation and ends `timeout` | The capture reached the Engine. Pass `captureProtocol({ results: 'skip' })` with this token and read the results from your backend (`admin.getResults`) |
 | `E_INTERPRETATION_TIMEOUT` | There were HCIs but no interpretation: the Engine's event did not arrive (or the stream went quiet, with `interpretation: 'stream'`) and `/analyze` did not give it | Show the HCIs. Retry `/analyze` from your backend later |
 | `E_ANALYSIS_IN_PROGRESS` | There were HCIs and the Engine was still generating the interpretation (`202 ANALYSIS_IN_PROGRESS`) when `analyzeTimeoutMs` ran out. `recoverable: true`: **it is not a loss** | Show the HCIs and read the interpretation later with `client.analyze()` (look at `inProgress`) or from your backend with `admin.analyze()` |
 | `E_HTTP` | `GET /results` failed repeatedly at the transport level | Almost always the proxy or the network. Check §3.3 |
@@ -3393,7 +3229,7 @@ really unites them, synchronous or not: they arrive **directly at the caller**, 
 | Class | `code` | When |
 |---|---|---|
 | `TaxonomyInvalidError` | `E_TAXONOMY_INVALID` | There is a `situationId` with no `hciId`. It is checked **before** opening the camera. A typo in an id is not detected here: it arrives after the capture, as `E_TAXONOMY_REJECTED` (§7.1) |
-| `SessionDirtyError` | `E_SESSION_DIRTY` | The pair has an unclosed session, or there is already a capture in flight on this page. **No option skips the check**; over an attempt in `processing`, a new `captureId` on every page load is what avoids it (§3.4, «Reloading the page») |
+| `SessionDirtyError` | `E_SESSION_DIRTY` | The pair has an unclosed session, or there is already a capture in flight on this page. **It cannot be skipped with any option** |
 | `CadenceError` | `E_CADENCE_BLOCKED` / `E_CADENCE_UNKNOWN` | The position is not due yet. It carries `availableAt` as a field to paint the countdown. It is skipped —on your own responsibility— with `dangerouslyIgnoreCadence` |
 | `PlanIncompleteError` | `E_PLAN_INCOMPLETE` | Closing was requested with steps not captured |
 | `StepSequenceError` | `E_STEP_SEQUENCE` | A step out of order |
@@ -3467,7 +3303,6 @@ its sources, in the `E_CONFLICT` row of §7.1):
 | `CAPTURE_DISCARDED` | The recording was discarded: it cannot be processed (§7.6) |
 | `CAPTURE_OUT_OF_ORDER` | A later session has already been computed: do not retry (§7.6) |
 | `CAPTURE_CANCELLED` | Recording mode only: the end notice of a recording whose reservation had already been cancelled (or closed as `CAPTURE_OUT_OF_ORDER`). It reserves nothing and is not retried; the SDK says so with `recording.end-notice-failed` and delivers the recording anyway (processing it reserves again) |
-| `ATTEMPT_COMPLETE` | The previous attempt was already complete and is still being computed (the Engine refuses a restart over it). In a live capture it ends with `E_CONFLICT`: the packet is not resent and nothing is cancelled (`replayRecording` throws it as a `ProtocolConflictError` with `reason: 'ATTEMPT_COMPLETE'`, without translating it into a replay error of its own). Tell the person it was already finished and read the results of that attempt when it is done; do not retry the capture. `conflict.raw.stepsDeclared` carries the steps the attempt declared |
 | `PROTOCOL_NOT_ANALYSED` | `/analyze` on a protocol that is not interpreted (Measurement, `interpreted: false`): the HCIs already arrived; what is missing is an interpretation. The SDK does not call `/analyze` when the Engine says `interpreted: false`, and if it arrives anyway (an Engine without `interpreted`), the session ends `complete`: it is the normal end (§6) |
 | any other | It arrives raw, with the `conflict.unknown-reason` warning (§7.4): look at `conflict.raw` |
 
@@ -3555,7 +3390,7 @@ const conflictWarningCodes: readonly ConflictWarning[] = CONFLICT_WARNINGS
 if (conflictWarningCodes.length === 0) throw new Error('CONFLICT_WARNINGS must not be empty')
 ```
 
-**`POSITION_RESERVED`: a recording holds the position**. It happens when a recording (`mode: 'record'` with `recording.reserve`) reserved the position and is waiting to be processed, or while it is being sent. A **live** capture elsewhere does not cause it: the Engine reuses that session, as always, and this capture's first packet closes it. `captureProtocol` rejects with `ProtocolConflictError` `reason: 'POSITION_RESERVED'`, after letting go of the camera; `error.conflict.holder` says which (the 409's data goes in `conflict`, of type `ConflictDetail`, the same shape as in `onError`): `deferred` (`true`: a recording; live you will not see anything else), `finished` (the recording ended), `receivingPackets` (frames are already reaching it), and `capturedAt` / `recordingEndedAt` when they apply. A field the Engine did not send is `null`, never `false`. **Ask the person**: discarding closes the holder of the position for good. A recording can then no longer be processed (`E_CAPTURE_DISCARDED`); with `mode: 'record'`, the holder can also be a live capture, which is cut off half-way (below). Only if they say yes, repeat the capture with `discardPending: true`. The SDK never sends it on its own. Over an attempt it sees in `processing`, it reaches the Engine (with the option) only when that attempt is another capture's (§3.4, «Reloading the page»); with the same `captureId`, or with none, it rejects with `SessionDirtyError` before reaching it.
+**`POSITION_RESERVED`: a recording holds the position**. It happens when a recording (`mode: 'record'` with `recording.reserve`) reserved the position and is waiting to be processed, or while it is being sent. A **live** capture elsewhere does not cause it: the Engine reuses that session, as always, and this capture's first packet closes it. `captureProtocol` rejects with `ProtocolConflictError` `reason: 'POSITION_RESERVED'`, after letting go of the camera; `error.conflict.holder` says which (the 409's data goes in `conflict`, of type `ConflictDetail`, the same shape as in `onError`): `deferred` (`true`: a recording; live you will not see anything else), `finished` (the recording ended), `receivingPackets` (frames are already reaching it), and `capturedAt` / `recordingEndedAt` when they apply. A field the Engine did not send is `null`, never `false`. **Ask the person**: discarding closes the holder of the position for good. A recording can then no longer be processed (`E_CAPTURE_DISCARDED`); with `mode: 'record'`, the holder can also be a live capture, which is cut off half-way (below). Only if they say yes, repeat the capture with `discardPending: true`. The SDK never sends it on its own, and if it sees the attempt in `processing` it does not reach the Engine. The Engine, in itself, does not protect `processing` from the discard: an attempt that moves to `processing` between that check and the `/context` (the camera opens in that gap) is discarded anyway.
 
 ```ts
 // …
@@ -3610,7 +3445,7 @@ warning that is not documented is a warning nobody looks at. Two things about ho
 |---|---|
 | `position.completed` | That position was already completed for this enrolment |
 | `session.unknown-state` | There is an attempt in a state this SDK does not recognise. **It is treated as open and capturing is refused** — if the state really is terminal, report it |
-| `analysis.out-of-token-scope` | A capture token (`capture-server`'s `captureToken`) may not call `/analyze*`. By default the interpretation arrives anyway, over the Engine's stream; this warning appears only if that event does not arrive in time and the `/analyze` recovery answers 403 (or with `interpretation: 'stream'`, where the closing `Final` asked the Engine nothing: then no interpretation was produced, and the warning says to use `'engine'` with a capture token). The same in a replay with `awaitInterpretation: true` (the default); the processor that waits for the interpretation replays with `awaitInterpretation: false` and calls no `/analyze*`, so it does not appear there. The closing `Final` asked for the interpretation and the Engine runs it on its own; read it with `client.analyze()` and your credential once the job ends `succeeded` with `interpretation: 'ready'` (§5.1, «A processed recording's interpretation»). With a capture token the session ends `complete` with its results. It also appears when your proxy closes `/analyze` to the token (`E_ROUTE_CLOSED`, `participant: true`), with another message: that proxy does not let the page request an interpretation (no packet asks the Engine for one) and it closes `/results` too, so the session ends `timeout` after `E_RESULTS_FORBIDDEN`; the message says to capture with `triggerAnalysis: false` and `results: 'skip'` (§3.7) |
+| `analysis.out-of-token-scope` | A capture token (`capture-server`'s `captureToken`) may not call `/analyze*`. By default the interpretation arrives anyway, over the Engine's stream; this warning appears only if that event does not arrive in time and the `/analyze` recovery answers 403 (or with `interpretation: 'stream'`, where the closing `Final` asked the Engine nothing: then no interpretation was produced, and the warning says to use `'engine'` with a capture token). The same in a replay with `awaitInterpretation: true` (the default); the processor that waits for the interpretation replays with `awaitInterpretation: false` and calls no `/analyze*`, so it does not appear there. The closing `Final` asked for the interpretation and the Engine runs it on its own; read it with `client.analyze()` and your credential once the job ends `succeeded` with `interpretation: 'ready'` (§5.1, «A processed recording's interpretation»). The session ends `complete` with its results |
 | `interpretation.sse-timeout` | The Engine's end-of-interpretation event did not arrive in time (`analyzeTimeoutMs`, or 120 s if the stream never connected) and the stored one was read with `POST /analyze`. It names the cause: a stream that never connected, one that dropped during the wait (`SessionReport.streamDropsDuringWait`) — check that your proxy forwards `/stream/{userProtocolId}` — or an Engine slower than `analyzeTimeoutMs` |
 | `analysis.in-progress` | `POST /analyze` answered `202` with `ANALYSIS_IN_PROGRESS`: the Engine is still generating this session's interpretation. `stop()` waits what the Engine asks (30 s when it does not say) and asks again, within `analyzeTimeoutMs`. Once per `202` |
 | `analysis.regenerated` | `POST /analyze` answered `from_cache: false`: it generated a new interpretation because the `Final`'s was not stored. It may have been billed twice |
@@ -3633,7 +3468,7 @@ warning that is not documented is a warning nobody looks at. Two things about ho
 | `step.duration-below-min` | With `stepDurations: 'warn'` (the default). The step lasted less than the Engine's `minTimeSeconds` (with 250 ms of tolerance): an early `end()`, or a short `run({ durationMs })`. The step closed anyway; the data of a step that is too short reaches the interpretation service. It carries `stepOrder`. With `'enforce'` it is the `E_STEP_DURATION` error (§7.2) |
 | `step.duration-above-max` | On closing with `end()`, in both `stepDurations` modes; with `run({ durationMs })`, only with `'warn'` (with `'enforce'`, that `run()` rejects with `E_STEP_DURATION` before opening). The step lasted longer than the Engine's `maxTimeSeconds` (with 250 ms of tolerance). Closing the step is yours: the SDK does not close it, it only says so. `session.stepTiming()` gives `remainingMs` to close it in time. It carries `stepOrder` |
 | `step.media-undeclared` | The step has more than one media, is not cyclic and which one was shown was not declared: the Engine will not know which question its readings belong to. The message lists the possible pids. It is fixed with `step(n).start({ mediaPid })` (§3.4, «Saying which media was shown») |
-| `session.restarted-over-open` | The pair had an attempt still in `sending`. If it is a live capture, the Engine reuses its session for the `/context` and closes it with this capture's first packet: **that attempt is lost**. The position's context is kept: the Engine carries it over to the new session. If it is a **recording** with a current reservation (a reservation, or a recording being sent), the Engine protects it: the `/context` answers `POSITION_RESERVED` and closes nothing, unless the person confirms and you repeat with `discardPending: true` (§7.3). An attempt that has already expired, recording or not, is closed by the Engine at the `/context`. Also over an attempt in `processing` from another capture, with its own message: a live attempt is closed by this capture's first packet; one that is complete and still being computed is kept, and this capture ends with `E_CONFLICT` `ATTEMPT_COMPLETE`; a recording being processed gives `POSITION_RESERVED` at the `/context` (§3.4, «Reloading the page»). Over any open attempt, in `sending` or another capture's in `processing`, every `/cancel` of this capture carries its `captureId` and does not close the previous attempt (same section). |
+| `session.restarted-over-open` | The pair had an attempt still in `sending`. If it is a live capture, the Engine reuses its session for the `/context` and closes it with this capture's first packet: **that attempt is lost**. The position's context is kept: the Engine carries it over to the new session. If it is a **recording** with a current reservation (a reservation, or a recording being sent), the Engine protects it: the `/context` answers `POSITION_RESERVED` and closes nothing, unless the person confirms and you repeat with `discardPending: true` (§7.3). An attempt that has already expired, recording or not, is closed by the Engine at the `/context`. |
 | `abort.too-late` | Aborting was requested when the last `Final` had already been accepted: the session completes on the server and the interpretation has already been billed — unless the capture was made with `triggerAnalysis: false`, and then the message says so: the interpretation service is not called. **The position is not cancelled**, because there is nothing open to cancel |
 | `abort.final-in-flight` | Aborting was requested with the last `Final` still on the network. **It is not cancelled**, on purpose: the SDK's `fetch` was aborted, so nobody can tell whether the server managed to accept it, and cancelling a capture that did arrive would destroy it — with the analysis already billed, unless it was captured with `triggerAnalysis: false`. If it did not arrive, the position stays locked until the Engine's sweep |
 
@@ -3665,7 +3500,7 @@ warning that is not documented is a warning nobody looks at. Two things about ho
 
 | `code` | What it is telling you |
 |---|---|
-| `hci.warning` | The Engine warned about a particular HCI (it comes in `hci`) (deprecated: the Engine stopped sending it on its development environment; it is still delivered while it arrives) |
+| `hci.warning` | The Engine warned about a particular HCI (it comes in `hci`) |
 | `hci.coverage` | HCI coverage below what was expected |
 | `quality.warning` | **The early degradation signal** the stream exists for: the Engine says the quality of what reaches it is not good enough |
 | `kpi.aggregate_only` | There are only aggregates; the raw results did not arrive |
@@ -3881,7 +3716,7 @@ responses of §2.7; the processor's, §5.3.
 |---|---|---|
 | Phone upload | `UploadRecordingError.code` | `E_UPLOAD_NETWORK`, `E_UPLOAD_NOT_NOTIFIED`, `E_UPLOAD_AUTH`, `E_UPLOAD_REJECTED`, `E_UPLOAD_CONFLICT`, `E_UPLOAD_TOO_LARGE`, `E_UPLOAD_LOCAL_UNREADABLE`, `E_UPLOAD_PROTOCOL`, `E_UPLOAD_ABORTED` |
 | Receiver (HTTP) | `{ error: { code } }` | `E_UNAUTHORIZED`, `E_FORBIDDEN`, `E_BAD_REQUEST`, `E_UPLOAD_GONE`, `E_BUSY`, `E_NOT_FOUND`, `E_MANIFEST_INVALID`, `E_CAPTURE_ID_CONFLICT`, `E_MANIFEST_MISMATCH`, `E_TOO_LARGE`, `E_UNSUPPORTED_MEDIA_TYPE`, `E_TOO_MANY_OPEN`, `E_BODY_TOO_LARGE`, `E_ALREADY_COMPLETE`, `E_OFFSET_MISMATCH`, `E_LENGTH_REQUIRED`, `E_PART_TOO_LARGE`, `E_SIZE_MISMATCH`, `E_NOTIFY_FAILED`, `E_METHOD_NOT_ALLOWED`, `E_INTERNAL`, `E_STORAGE`, `E_UPLOAD_CONFLICT`; and, on the video (`mediaHandler`), `E_BAD_SIGNATURE`, `E_NOT_FOUND`, `E_METHOD_NOT_ALLOWED`, `E_INTERNAL`, `E_STORAGE` |
-| Proxy (HTTP) | `{ error: { code } }` | `E_ROUTE_NOT_ALLOWED`, `E_METHOD_NOT_ALLOWED`, `E_FORBIDDEN`, `E_UNSUPPORTED_MEDIA_TYPE`, `E_BODY_TOO_LARGE`, `E_BAD_REQUEST`, `E_ENGINE`, `E_RATE_LIMITED`, `E_INTERNAL`; `E_ROUTE_CLOSED` (403, only with `participant: true`: `results`, `analyze` and `analyze-stream` are closed); plus the Engine's status and body as they are |
+| Proxy (HTTP) | `{ error: { code } }` | `E_ROUTE_NOT_ALLOWED`, `E_METHOD_NOT_ALLOWED`, `E_FORBIDDEN`, `E_UNSUPPORTED_MEDIA_TYPE`, `E_BODY_TOO_LARGE`, `E_BAD_REQUEST`, `E_ENGINE`, `E_RATE_LIMITED`, `E_INTERNAL`; plus the Engine's status and body as they are |
 | `tokenUrl` and webhook (HTTP) | `{ error: { code } }` | `tokenUrl`: `E_UNAUTHORIZED`, `E_BODY_TOO_LARGE`, `E_BAD_REQUEST`, `E_NOT_FOUND`, `E_RATE_LIMITED`, `E_ENGINE`, `E_METHOD_NOT_ALLOWED`, `E_INTERNAL`; webhook: `E_UNAUTHORIZED`, `E_BODY_TOO_LARGE`, `E_BAD_REQUEST`, `E_METHOD_NOT_ALLOWED`, `E_INTERNAL` |
 | Node adapter (`toNodeListener`) | `{ error: { code } }` | `E_BAD_REQUEST`, `E_INTERNAL`, `E_BODY_CONSUMED` (a body parser ate it first, §2.1) |
 | Receiver methods | exception | `UploadBusyError` (`reason`: `'lease'`, `'reentrant'`, `'timeout'`), `UploadStateError` (`code`), `UploadStorageError` (`E_STORAGE`), `OnCompleteTimeoutError` |

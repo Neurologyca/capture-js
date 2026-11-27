@@ -130,7 +130,6 @@ export interface ProtocolClientConfig {
    */
   credentials?: RequestCredentials
   onStatus?: (s: ProtocolStatusEvent) => void
-  /** When the capture ends (`stop()`), with the HCIs; nothing arrives during the session. */
   onResult?: (r: ProtocolResultEvent) => void
   onInterpretation?: (i: ProtocolInterpretationEvent) => void
   

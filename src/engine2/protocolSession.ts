@@ -37,8 +37,6 @@ import { Engine2Transport } from './transport'
 import { openProtocolStream, type ProtocolStreamHandlers } from './protocolStream'
 import { validateTaxonomy } from './taxonomy'
 import { parseResults } from './results'
-import { recognizedForbidden } from './forbidden'
-import { HttpError } from './transport'
 import { inspectMetadata } from './metadata'
 import { readAnalysisInProgress, DEFAULT_IN_PROGRESS_RETRY_MS, IN_PROGRESS_MIN_WAIT_MS, IN_PROGRESS_MIN_ASK_MS } from './analysisInProgress'
 import { TERMINAL_ATTEMPT_STATUSES } from './protocolState'
@@ -323,24 +321,6 @@ export interface CaptureProtocolOpts {
   
   
   
-  /**
-   * `'skip'` (experimental): the capture ends `complete` once the Engine reports the session completed, without reading
-   * `/results`; `stop()` returns `hcis`, `hcisByStep` and `frameCount` as `null`, and neither `onResult` nor
-   * `results-ready` happen. Requires `triggerAnalysis: false`. Live only.
-   */
-  results?: 'fetch' | 'skip'
-  
-  
-  /**
-   * `'any'` (experimental, not recommended yet): open the plan's steps in any order and finish without the `optional`
-   * ones not shown; live only.
-   */
-  stepOrder?: 'strict' | 'any'
-  
-  
-  
-  
-  
   
   
   
@@ -581,12 +561,6 @@ const FIRST_FRAME_TIMEOUT_MS = 15_000
 
 const LOAN_SETTLE_CAP_MS = 1_000
 
-
-const STEP_PID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
-
-
-const NO_CLOSING_FINAL = -1
-
 /** @internal */ export const STT_FLUSH_DEADLINE_MS = 20_000
 
 
@@ -729,20 +703,6 @@ async function openProtocolSession(deps: SessionDeps, opts: CaptureProtocolOpts,
     
     
     
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
     if (open.status === 'processing') {
       
       
@@ -766,26 +726,13 @@ async function openProtocolSession(deps: SessionDeps, opts: CaptureProtocolOpts,
       
       
       
-      
-      
-      if (open.captureId == null) throw new SessionDirtyError(
+      throw new SessionDirtyError(
         `the pair (${up}, ${pm}) has an attempt in "processing" (created ${open.createdAt}): at least one step ` +
         'finished sending. It may be complete and being computed, or cut between steps; if it was cut, the Engine ' +
         'treats it as abandoned about 5 min after its last packet, and then a retry can start. If every step was ' +
         'sent and the engines never close it, it stays in "processing" and only the Engine can resolve it.',
       )
-      
-      
-      if (sameCaptureId(open.captureId, ownCaptureId)) {
-        throw new SessionDirtyError(
-          `the pair (${up}, ${pm}) has an attempt in "processing" (created ${open.createdAt}) with this same captureId: at ` +
-          'least one step finished sending, and the Engine would discard what this capture sends again. To start over, use ' +
-          'a new captureId on every page load, or wait until the Engine closes the attempt, about 5 min after its last packet.',
-        )
-      }
-      
     }
-    
     
   }
 
@@ -809,8 +756,6 @@ async function openProtocolSession(deps: SessionDeps, opts: CaptureProtocolOpts,
   
   
   
-  
-  let restartedOver: 'sending' | 'processing' | null = null
   if (open?.status === 'sending') {
     if (deps._refuseSending) {
       const ours = sameCaptureId(open.captureId, ownCaptureId)
@@ -834,13 +779,6 @@ async function openProtocolSession(deps: SessionDeps, opts: CaptureProtocolOpts,
       
       
       
-      
-      
-      
-      
-      
-      
-      restartedOver = 'sending'
       deps.onWarning?.({
         code: 'session.restarted-over-open',
         
@@ -859,28 +797,6 @@ async function openProtocolSession(deps: SessionDeps, opts: CaptureProtocolOpts,
       })
     }
   }
-  
-  
-  
-  
-  if (open?.status === 'processing' && !deps._refuseSending) {
-    if (plan.steps[0]?.order !== 1) {
-      dirty(`This attempt could be restarted, but the plan's first step is order ${plan.steps[0]?.order} ` +
-        'and the Engine only recognises a restart on step 1.')
-    }
-    deps.onWarning?.({
-      code: 'session.restarted-over-open',
-      
-      
-      message: 'the pair had an attempt in "processing" from another capture. If it is a live capture, the ' +
-        "Engine closes it when this capture's first packet arrives, and that attempt is lost; if it was already complete and " +
-        'still being computed, the Engine keeps it instead: the packet is answered 409 ATTEMPT_COMPLETE and this capture ends ' +
-        'with E_CONFLICT. If it is a recording being processed, /context answers 409 POSITION_RESERVED and closes nothing.',
-    })
-    restartedOver = 'processing'
-  }
-  
-  const cancelScopedToCapture = restartedOver !== null
   
   
   
@@ -978,7 +894,7 @@ async function openProtocolSession(deps: SessionDeps, opts: CaptureProtocolOpts,
   
   if (signal?.aborted) throw new CaptureAbortedError('engine-setup')
   const state = new SessionState(deps, plan, up, pm, correlationId, sleepBand, ownCaptureId ?? mintCaptureId(), triggerAnalysis,
-    opts.interpretation ?? 'engine', { results: opts.results ?? 'fetch', stepOrder: opts.stepOrder ?? 'strict', cancelScopedToCapture })
+    opts.interpretation ?? 'engine')
   state.startupRun = run
   if (lease) state.attachLease(lease)
   
@@ -1464,24 +1380,14 @@ async function openProtocolSession(deps: SessionDeps, opts: CaptureProtocolOpts,
     
     
     const reserved = e instanceof ProtocolConflictError && e.reason === 'POSITION_RESERVED'
-    
-    
-    const completed = e instanceof ProtocolConflictError && e.reason === 'POSITION_ALREADY_COMPLETED'
     deps.onWarning?.({
       code: 'context.failed',
       message: reserved
         ? `POST /context was refused with 409 POSITION_RESERVED (${String(e)}): another capture holds the position ` +
           '(see the error\'s holder). The Engine created and closed nothing, so the pair is not dirty and must NOT be ' +
           'invalidated server-side: that would close the holder\'s attempt.'
-        
-        
-        : cancelScopedToCapture && !completed
-          ? `POST /context or PATCH /query failed (${String(e)}). The pair has a previous attempt in "${restartedOver}", ` +
-            'which this capture was restarting: do not invalidate the pair server-side with a /cancel without a ' +
-            'captureId, which would close that attempt even if it is complete. A /cancel with ?captureId= of this capture ' +
-            'closes nothing else.'
-          : `POST /context or PATCH /query failed (${String(e)}). If the session had already been created, ` +
-            'this pair may now be dirty and need to be invalidated server-side.',
+        : `POST /context or PATCH /query failed (${String(e)}). If the session had already been created, ` +
+          'this pair may now be dirty and need to be invalidated server-side.',
     })
     throw e
   }
@@ -1755,34 +1661,9 @@ class SessionState {
     private triggerAnalysis: boolean = true,
     
     private interpretationMode: InterpretationMode = 'engine',
-    
-    
-    
-    extra: { results: 'fetch' | 'skip'; stepOrder: 'strict' | 'any'; cancelScopedToCapture?: boolean } = { results: 'fetch', stepOrder: 'strict' },
   ) {
-    this.resultsMode = extra.results
-    this.cancelScopedToCapture = extra.cancelScopedToCapture === true
-    this.anyOrder = extra.stepOrder === 'any'
     this.watchVisibility()
   }
-  
-  private readonly resultsMode: 'fetch' | 'skip'
-  
-  
-  private readonly cancelScopedToCapture: boolean
-  
-  
-  private readonly anyOrder: boolean
-  
-  
-  private held: { order: number; batcher: StepBatcher } | null = null
-  
-  private closingFinalOrder: number | null = null
-  
-  private opening: Promise<void> | null = null
-  
-  
-  private cameraLostWhileHeld = false
 
   
   
@@ -1915,7 +1796,6 @@ class SessionState {
 
   captureLost(kind: string | null): void {
     if (kind !== 'video' || this.torn || this.invalid) return
-    if (this.anyOrder && this.activeStep == null && this.held != null) { this.cameraLostWhileHeld = true; return }
     const last = this.lastStepOrder()
     if (this.activeStep == null && this.stepWindows.some((w) => w.step === last)) return
     const stepOrder = this.activeStep
@@ -1926,7 +1806,6 @@ class SessionState {
     this.status('invalidated', stepOrder ?? undefined)
   }
 
-  
   
   
   
@@ -2110,7 +1989,6 @@ class SessionState {
       
       start: (opts) => {
         assertKnownStepOptions(opts, START_OPTIONS, `${order}.start()`)
-        if (this.anyOrder) return this.startAny(order, opts?.mediaPid)
         this.startStep(order, opts?.mediaPid)
         return Promise.resolve()
       },
@@ -2119,7 +1997,6 @@ class SessionState {
         assertKnownStepOptions(opts, RUN_OPTIONS, `${order}.run()`)
         assertRunDuration(opts, order)
         const { durationMs } = opts
-        if (this.anyOrder) { const sending = this.anyBeforeOpen(order, opts.mediaPid, (st) => checkRunDuration(st, durationMs, this.deps.stepDurations ?? 'warn')); if (sending) await this.trackOpening(sending) }
         
         
         
@@ -2174,7 +2051,7 @@ class SessionState {
     
     
     
-    const expectedStep = this.anyOrder ? this.anyStep(order) : this.plan.steps.find((s) => !this.completed.has(s.order))
+    const expectedStep = this.plan.steps.find((s) => !this.completed.has(s.order))
     if (order !== expectedStep?.order) {
       
       
@@ -2213,7 +2090,7 @@ class SessionState {
           order: meta.order, final: meta.final, framesJson: meta.framesJson,
           
           
-          ...this.closingFlags(this.anyOrder ? order === this.closingFinalOrder : isLast, meta.final),
+          ...this.closingFlags(isLast, meta.final),
           
           
           sleepBand: this.sleepBand,
@@ -2224,9 +2101,6 @@ class SessionState {
           
           
           mediaId: mediaPid ?? undefined,
-          
-          
-          stepPid: this.anyOrder && STEP_PID.test(expectedStep.pid ?? '') ? expectedStep.pid! : undefined,
           step: order,
           speech: extra.speech,
           sttCutBy: extra.sttCutBy,
@@ -2417,21 +2291,26 @@ class SessionState {
     
     
     
-    if (order === this.lastStepOrder() && this.stt?.flush) await this.awaitLastFlush()
-    if (this.anyOrder) {
+    if (order === this.lastStepOrder() && this.stt?.flush) {
       
       
       
-      const b = this.batcher!
-      this.batcher = null
-      this.stepEndsAt = null
       
       
-      if (!this.invalid && b.empty) throw new EmptyStepError('step produced no sendable frame')
-      this.completed.add(order)
-      if (this.invalid) { b.cancel(); this.raiseIfUsage(order); return }
-      this.held = { order, batcher: b }
-      return
+      
+      const flushStarted = this.now()
+      let timedOut = false
+      try {
+        await Promise.race([
+          this.stt.flush(),
+          new Promise<void>((r) => {
+            const t = setTimeout(() => { timedOut = true; r() }, this.deps._sttFlushDeadlineMs ?? STT_FLUSH_DEADLINE_MS)
+            ;(t as unknown as { unref?: () => void }).unref?.()
+          }),
+        ])
+      } catch {   }
+      finally { this.flushMs = this.now() - flushStarted }
+      this.flushTimedOut = timedOut
     }
     const b = this.batcher!
     this.batcher = null
@@ -2462,142 +2341,7 @@ class SessionState {
     }
   }
 
-  
-  
-  private anyStep(order: number): PlanStep {
-    const st = this.plan.steps.find((s) => s.order === order)
-    if (!st) throw new StepSequenceError(`step ${order} is not in this mechanic's plan`)
-    if (this.completed.has(order)) throw new StepSequenceError(`step ${order} already ran`)
-    return st
-  }
-
-  
-  
-  private anyStartChecks(order: number, mediaPid?: string | null, precheck?: (step: PlanStep) => ProtocolWarningEvent | null): void {
-    if (this.torn) throw new StepSequenceError('the session is already closed')
-    if (this.invalid) {
-      const c = this.invalidCause
-      if (this.sourceEnded && c?.code === 'E_CAPTURE_LOST') throw this.sourceEndedError(order)
-      throw new SessionInvalidError(
-        `step ${order} cannot open: this session already failed` +
-        (c ? ` (${c.code === 'E_USAGE' ? 'a 400 the Engine rejected' : c.code}${c.stepOrder != null ? ` on step ${c.stepOrder}` : ''})` : '') +
-        '. Call abort() — until then this pair stays locked in this page.',
-      )
-    }
-    if (this.activeStep != null) throw new StepSequenceError(`step ${this.activeStep} is still open`)
-    if (this.opening) throw new StepSequenceError('a step is opening')
-    
-    if (this.stopPromise) throw new StepSequenceError('stop() is running')
-    const st = this.anyStep(order)
-    resolveMediaPid(st, mediaPid)
-    precheck?.(st)
-  }
-
-  
-  
-  private anyBeforeOpen(order: number, mediaPid?: string | null, precheck?: (step: PlanStep) => ProtocolWarningEvent | null): Promise<void> | null {
-    this.anyStartChecks(order, mediaPid, precheck)
-    if (this.cameraLostWhileHeld) {
-      
-      this.held?.batcher.cancel()
-      this.held = null
-      this.markInvalid('E_CAPTURE_LOST', order)
-      this.deps.onError?.(protocolError('E_CAPTURE_LOST',
-        `the camera's video track ended before step ${order} opened: the capture cannot be completed. Call abort().`,
-        { stepOrder: order }))
-      this.status('invalidated', order)
-      throw new SessionInvalidError(
-        `step ${order} cannot open: the camera's video track ended. Call abort() or stop() — the position is cancelled.`,
-      )
-    }
-    return this.held ? this.releaseHeld(false) : null
-  }
-
-  private startAny(order: number, mediaPid?: string | null): Promise<void> {
-    const sending = this.anyBeforeOpen(order, mediaPid)
-    if (!sending) {
-      this.startStep(order, mediaPid)
-      return Promise.resolve()
-    }
-    
-    return this.trackOpening(sending.then(() => { this.startStep(order, mediaPid) }))
-  }
-
-  
-  private trackOpening(p: Promise<void>): Promise<void> {
-    this.opening = p
-    const clear = () => { if (this.opening === p) this.opening = null }
-    p.then(clear, clear)
-    return p
-  }
-
-  
-  
-  private async releaseHeld(closing: boolean): Promise<void> {
-    const h = this.held
-    if (!h || this.torn) return
-    this.held = null
-    
-    this.closingBatcher = h.batcher
-    if (closing) this.closingFinalOrder = h.order
-    const outcome = await this.withStepDeadline(h.batcher, h.order)
-    this.closingBatcher = null
-    if (closing) this.lastFinalInFlight = false
-    if (!outcome.ok) this.reportSendFailure(outcome, h.order)
-    this.raiseIfUsage(h.order)
-    if (!outcome.ok || this.invalid || this.torn) return
-    this.status('step-complete', h.order)
-    if (closing) {
-      this.finalSentAt = this.now()     
-      this.status('processing')
-    }
-  }
-
-  
-  
-  private async stopAny(): Promise<CaptureOutcome> {
-    let usage: unknown = null
-    if (!this.invalid && this.held) {
-      if (this.stt?.flush) await this.awaitLastFlush()
-      try { await this.releaseHeld(true) } catch (e) { usage = e }
-    }
-    
-    
-    
-    if (!this.torn && !this.abortPromise) await this.runStop()
-    await this.abortPromise?.catch(() => {})
-    
-    if (usage && !this.abortPromise) throw usage
-    return this.outcome()
-  }
-
-  
-  
-  private async awaitLastFlush(): Promise<void> {
-    if (!this.stt?.flush) return
-    
-    
-    
-    
-    
-    
-    const flushStarted = this.now()
-    let timedOut = false
-    try {
-      await Promise.race([
-        this.stt.flush(),
-        new Promise<void>((r) => {
-          const t = setTimeout(() => { timedOut = true; r() }, this.deps._sttFlushDeadlineMs ?? STT_FLUSH_DEADLINE_MS)
-          ;(t as unknown as { unref?: () => void }).unref?.()
-        }),
-      ])
-    } catch {   }
-    finally { this.flushMs = this.now() - flushStarted }
-    this.flushTimedOut = timedOut
-  }
-
-  
-  private lastStepOrder(): number { return this.anyOrder ? (this.closingFinalOrder ?? NO_CLOSING_FINAL) : this.plan.steps[this.plan.steps.length - 1].order }
+  private lastStepOrder(): number { return this.plan.steps[this.plan.steps.length - 1].order }
   
   
   private stepTranscribed(order: number): boolean {
@@ -2934,19 +2678,13 @@ class SessionState {
     if (this.torn) return (this.stopPromise = Promise.resolve(this.outcome()))
     if (this.abortPromise) return (this.stopPromise = this.abortPromise.then(() => this.outcome()))
     if (!this.invalid) {
-      if (this.anyOrder) {
-        if (this.opening) return Promise.reject(new StepSequenceError('a step is opening'))
-        if (this.activeStep != null) return Promise.reject(new PlanIncompleteError(`step ${this.activeStep} is still open: end() it first`))
-        if (this.completed.size === 0) return Promise.reject(new PlanIncompleteError('no step has run'))
-      }
-      const pending = this.plan.steps.filter((s) => !this.completed.has(s.order) && !(this.anyOrder && s.optional === true))
+      const pending = this.plan.steps.filter((s) => !this.completed.has(s.order))
       if (pending.length > 0) {
         
         
         return Promise.reject(new PlanIncompleteError(`${pending.length} step(s) still pending: ${pending.map((s) => s.order).join(', ')}`))
       }
     }
-    if (this.anyOrder) return (this.stopPromise = this.stopAny())
     
     
     this.stopPromise = this.runStop()
@@ -2976,7 +2714,6 @@ class SessionState {
         this.activeStep = null
         this.batcher?.cancel()
         this.closingBatcher?.cancel()
-        this.held?.batcher.cancel(); this.held = null
         
         
         
@@ -3022,8 +2759,7 @@ class SessionState {
       
       
       
-      
-      if (this.resultsMode !== 'skip' && (this.completedSeen || this.processingFailed)) await this.emitResults(deadline)
+      if (this.completedSeen || this.processingFailed) await this.emitResults(deadline)
       if (this.torn) return
 
       if (this.processingFailed) { this.status('invalidated'); return }
@@ -3047,8 +2783,6 @@ class SessionState {
         this.status('timeout')
         return
       }
-      
-      if (this.resultsMode === 'skip') { this.status('complete'); return }
 
       
       
@@ -3096,7 +2830,6 @@ class SessionState {
     let parsed = { hcis: {} as HciMeans, hcisByStep: {} as Record<string, HciMeans>, frameCount: 0 }
     let raw: unknown = null
     let lastError: unknown = null
-    let forbidden = false
     for (let read = 0; read < maxPolls(this.outcomeDeadlineMs()); read++) {
       let failed = false
       try {
@@ -3109,24 +2842,6 @@ class SessionState {
         
         failed = true
         lastError = e
-        
-        
-        const kind = e instanceof HttpError ? recognizedForbidden(e.status, e.body) : null
-        if (kind) {
-          
-          
-          const said = (e as HttpError).body as { message?: unknown }
-          const why = kind === 'route-closed'
-            ? 'the proxy closed this route to this token'
-            : `the Engine answered 403 CAPTURE_TOKEN_SCOPE${typeof said.message === 'string' ? `: "${said.message}"` : ''}`
-          this.deps.onError?.(protocolError(
-            'E_RESULTS_FORBIDDEN',
-            `this token may not read results (GET /results: ${why}); ` +
-            "pass captureProtocol({ results: 'skip' }) and read them from your backend",
-          ))
-          forbidden = true
-          break
-        }
       }
       const empty = failed || (parsed.frameCount === 0 && Object.keys(parsed.hcis).length === 0)
       if (!empty || this.torn || this.now() >= deadline) break
@@ -3137,7 +2852,6 @@ class SessionState {
     
     
     if (this.torn && (lastError || (parsed.frameCount === 0 && Object.keys(parsed.hcis).length === 0))) return
-    if (forbidden) return
     if (lastError) {
       this.deps.onError?.(protocolError('E_HTTP', `GET /results kept failing: ${String(lastError)}`))
       return
@@ -3454,17 +3168,10 @@ class SessionState {
     
     
     
-    
-    
-    const routeClosed = recognizedForbidden(a.status, out) === 'route-closed'
-    if (a.status === 403 && (out.reason === 'CAPTURE_TOKEN_SCOPE' || routeClosed)) {
+    if (a.status === 403 && out.reason === 'CAPTURE_TOKEN_SCOPE') {
       this.deps.onWarning?.({
         code: 'analysis.out-of-token-scope',
-        message: routeClosed
-          
-          
-          ? "the proxy closed /analyze to this token: it does not let this page request an interpretation. Capture with triggerAnalysis: false and results: 'skip'"
-          : this.finalAsksEngine
+        message: this.finalAsksEngine
           ? 'this token may not call /analyze (a capture token): the interpretation the closing Final asked for is the Engine’s to run; read it later with client.analyze()'
           : "this token may not call /analyze (a capture token), and with interpretation: 'stream' the closing Final did not ask the Engine for one: no interpretation was produced. Use interpretation: 'engine' with a capture token",
       })
@@ -3547,14 +3254,8 @@ class SessionState {
   private cancelOnce(): Promise<void> {
     
     
-    
-    
-    
-    
-    
-    
     const t = this.deps.transport
-    return (this.cancelInFlight ??= (this.deps._processorContext || this.cancelScopedToCapture ? t.cancelSession(this.up, this.pm, this.captureId) : t.cancelSession(this.up, this.pm))
+    return (this.cancelInFlight ??= (this.deps._processorContext ? t.cancelSession(this.up, this.pm, this.captureId) : t.cancelSession(this.up, this.pm))
       .then((r) => { this.cancelOutcome = reportedCancel(r) }))
   }
 
@@ -3598,7 +3299,6 @@ class SessionState {
     
     
     this.closingBatcher?.cancel()
-    this.held?.batcher.cancel(); this.held = null
     this.abortCtrl.abort()          
     try { this.drainForReport() } catch {   }   
     
