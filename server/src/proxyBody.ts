@@ -24,7 +24,7 @@ import type { EngineRouteSpec } from './proxyRoutes'
 
 
 export type BodyVerdict =
-  | { ok: true; text: string | null; up: string | null; pm: string | null }
+  | { ok: true; text: string | null; up: string | null; pm: string | null; rewrote: boolean }
   | { ok: false; status: 400 | 413; code: 'E_BAD_REQUEST' | 'E_BODY_TOO_LARGE'; message: string }
 
 const MAX_DEPTH = 64
@@ -51,10 +51,14 @@ export function deeperThan(root: unknown, max: number): boolean {
   return false
 }
 
-export function checkJsonBody(spec: EngineRouteSpec, bytes: Uint8Array): BodyVerdict {
-  if (spec.body === 'none') return { ok: true, text: null, up: null, pm: null }
+
+
+export interface BodyCheckOptions { forceTriggerAnalysisFalse?: boolean }
+
+export function checkJsonBody(spec: EngineRouteSpec, bytes: Uint8Array, opts?: BodyCheckOptions): BodyVerdict {
+  if (spec.body === 'none') return { ok: true, text: null, up: null, pm: null, rewrote: false }
   if (spec.body === 'empty') {
-    return bytes.byteLength === 0 ? { ok: true, text: null, up: null, pm: null } : bad('this route takes no body')
+    return bytes.byteLength === 0 ? { ok: true, text: null, up: null, pm: null, rewrote: false } : bad('this route takes no body')
   }
   let text: string
   try { text = new TextDecoder('utf-8', { fatal: true }).decode(bytes) } catch { return bad('the body is not valid UTF-8') }
@@ -88,19 +92,27 @@ export function checkJsonBody(spec: EngineRouteSpec, bytes: Uint8Array): BodyVer
   }
 
   if (spec.name === 'analyze' || spec.name === 'analyze-stream') {
-    return { ok: true, text: JSON.stringify({ userProtocolId: up, protocolMechanicId: pm }), up, pm }
+    return { ok: true, text: JSON.stringify({ userProtocolId: up, protocolMechanicId: pm }), up, pm, rewrote: false }
+  }
+
+  
+  let rewrote = false
+  const trigger = folded.get('triggeranalysis')
+  if (opts?.forceTriggerAnalysisFalse === true && spec.name === 'frames' && trigger !== undefined && obj[trigger] !== false) {
+    obj[trigger] = false
+    rewrote = true
   }
 
   let out: string
   try { out = JSON.stringify(obj) } catch { return bad('the body could not be serialized again') }
-  return { ok: true, text: out, up, pm }
+  return { ok: true, text: out, up, pm, rewrote }
 }
 
-export async function readJsonBody(req: Request, spec: EngineRouteSpec, maxBytes: number): Promise<BodyVerdict> {
+export async function readJsonBody(req: Request, spec: EngineRouteSpec, maxBytes: number, opts?: BodyCheckOptions): Promise<BodyVerdict> {
   const r = await readCapped(req, maxBytes)
   if (!r.ok && r.reason === 'too-large') {
     return { ok: false, status: 413, code: 'E_BODY_TOO_LARGE', message: `the body is larger than ${maxBytes} bytes` }
   }
   if (!r.ok) return { ok: false, status: 400, code: 'E_BAD_REQUEST', message: 'the body could not be read to its end' }
-  return checkJsonBody(spec, r.bytes)
+  return checkJsonBody(spec, r.bytes, opts)
 }

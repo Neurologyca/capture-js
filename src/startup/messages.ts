@@ -76,17 +76,33 @@ const val = (vars: Vars, name: string): string | null => {
 }
 
 
+
+
+function replaceSpans(text: string, fill: (span: string) => string): string {
+  let out = ''
+  let from = 0
+  for (;;) {
+    const open = text.indexOf('[', from)
+    if (open === -1) break
+    const close = text.indexOf(']', open + 1)
+    if (close === -1) break
+    out += text.slice(from, open) + fill(text.slice(open + 1, close))
+    from = close + 1
+  }
+  return out + text.slice(from)
+}
+
+
 function interpolate(text: string, vars: Vars): string {
-  return text
-    .replace(/\[([^\]]*)\]/g, (_m, span: string) => {
-      let missing = false
-      const filled = span.replace(/\{(\w+)\}/g, (_x, name: string) => {
-        const v = val(vars, name)
-        if (v === null) missing = true
-        return v ?? ''
-      })
-      return missing ? '' : filled
+  return replaceSpans(text, (span) => {
+    let missing = false
+    const filled = span.replace(/\{(\w+)\}/g, (_x, name: string) => {
+      const v = val(vars, name)
+      if (v === null) missing = true
+      return v ?? ''
     })
+    return missing ? '' : filled
+  })
     .replace(/\{(\w+)\}/g, (_x, name: string) => val(vars, name) ?? '')
 }
 

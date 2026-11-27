@@ -8,6 +8,44 @@ break, and every breaking change is listed under **Breaking**.
 half, with its own changelog. The integration guide is `docs/INTEGRATION.md` in `@neurologyca/capture`; on a backend
 that does not install that package, read it in the repository named in this package's `package.json`.
 
+## [0.22.0-rc.0] - 2026-11-27
+
+This is a release candidate, published with the `next` tag: `latest` does not move. Install it with
+`npm install @neurologyca/capture-server@next` or with the exact version.
+
+Nothing breaks: without the new option, every route of the Engine proxy behaves as in 0.21.0. Pair it with
+`@neurologyca/capture` 0.47.0-rc.0, whose `results: 'skip'` is the browser half of `participant`.
+
+### Added
+
+- **`createEngineProxy({ participant: true })`** (experimental), for a page used by the person being captured, who
+  must not read their own measurements. The default is `false`; a value that is not a boolean throws `TypeError`.
+  With `true`:
+  - `results`, `analyze` and `analyze-stream` answer `403 E_ROUTE_CLOSED` without calling `authorize` or the
+    Engine;
+  - on `/process-kpn-emo`, a `triggerAnalysis` (in any spelling) that is not `false` is rewritten to `false` before
+    forwarding: the capture goes in whole, and the interpretation is not asked for. The first rewrite is reported once
+    through `onError`, with `{ piece: 'proxy', route: 'frames' }`;
+  - the stream is not touched, and `baseline-get` and `baseline-post` stay open: if your backend asks for an
+    interpretation of that session on its own, its `constellation.complete` still reaches the page through the stream.
+
+  In the browser, capture with `captureProtocol({ results: 'skip' })` and read the results from your backend.
+- **`E_ROUTE_CLOSED`**: the code of that 403, in the proxy's usual error body (`{ error: { code, message } }`).
+
+### Changed
+
+- **`bugs.url`** in `package.json` now points to the organization's support page.
+- **`SECURITY.md`**: vulnerabilities are reported by email to a dedicated security address; it links the
+  organization's security policy, which prevails over it, and asks not to include personal, face or voice data in
+  reports.
+
+### Fixed
+
+- **The `baseUrl` of `createTokenSource` and `createEngineProxy`, the `url` of `createProcessorClient`, the
+  `captureToken.baseUrl` of `createProcessorTokenHandler` and the base of the upload receiver's signed URLs now have
+  their trailing slashes removed in linear time**: it could take quadratic time on a value with many repeated slashes.
+  The results are identical.
+
 ## [0.21.0] - 2026-11-19
 
 The first public release of `@neurologyca/capture-server` on npmjs.com. It holds your credential for the Neurologyca

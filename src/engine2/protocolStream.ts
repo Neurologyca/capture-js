@@ -72,6 +72,8 @@ export function openProtocolStream(
         everConnected = true   
         h.onConnected()
         break
+      
+      
       case 'hci.warning':
         h.onWarning({
           code: 'hci.warning',
@@ -145,6 +147,11 @@ export function openProtocolStream(
       
       
       case 'results.ready':
+        break
+      
+      
+      case 'baseline.status':
+      case 'baseline.computed':
         break
       
       
