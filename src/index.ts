@@ -115,6 +115,7 @@ export {
   ProtocolUsageError, PlanIncompleteError, StepSequenceError, StepDurationError, SessionDirtyError,
   FlowUnsupportedError, TaxonomyInvalidError, EmptyStepError, CaptureStartError, CaptureAbortedError, UnknownOptionError, MediaUnknownError, SessionInvalidError, AnalysisFailedError,
   CadenceError, RecorderUnsupportedError, RecordingLostError, StorageFullError, CaptureIdInUseError, PrepareError,
+  StreamInUseError,
 } from './engine2/errors'
 export type { PrepareErrorReason } from './engine2/errors'
 
@@ -151,6 +152,9 @@ export type {
   ProtocolWarningEvent, TranscriptEvent,
   SessionAttempt, Baseline2Info, AnalyzeAnswer, Taxonomy2, Availability, PositionState, ProtocolState,
 } from './engine2/types'
+export type { BaselineState, BaselineStatusEvent, BaselineComputedEvent } from './engine2/protocolStream'
+
+export type { OpenStreamOptions, ProtocolStreamHandle, StreamCloseReason } from './engine2/streamRegistry'
 
 
 

@@ -142,6 +142,10 @@ export class StepBatcher {
 
   
   
+  get empty(): boolean { return !this.cancelled && !this._failed && !this.finalized && this.buf.length === 0 }
+
+  
+  
   get gapWaitedMs(): number { return this._gapWaitedMs }
 
   private capacityWaiters: (() => void)[] = []

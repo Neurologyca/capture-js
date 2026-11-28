@@ -5,6 +5,7 @@ import {
 import { isTokenSource, mintFailure, type TokenSource } from '../tokenSource'
 import { EngineAdminError } from '../errors'
 import { MINT_TIMEOUT_MS, assertEngineBaseUrl } from '../http'
+import { trimTrailingSlashes } from '../trailingSlashes'
 import { assertProcessorSecret, verifyOrFail } from './handlerCommon'
 import { claimNonceStore, isNonceStore, type NonceStore } from './signature'
 
@@ -81,7 +82,7 @@ export function createProcessorTokenHandler(opts: CreateProcessorTokenHandlerOpt
   if (opts.captureToken !== undefined) assertEngineBaseUrl(opts.captureToken?.baseUrl, 'createProcessorTokenHandler', 'captureToken.baseUrl', { requireHttps: true })
   const { secret, nonces, tokens, authorize, onError } = opts
   const capture = opts.captureToken
-    ? { base: opts.captureToken.baseUrl.replace(/\/+$/, ''), fetch: opts.captureToken.fetch ?? fetch }
+    ? { base: trimTrailingSlashes(opts.captureToken.baseUrl), fetch: opts.captureToken.fetch ?? fetch }
     : null
   const report = (e: unknown) => reportError(onError, e, { piece: 'processor-token' })
 

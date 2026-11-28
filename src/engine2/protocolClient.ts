@@ -12,6 +12,7 @@ import { assertStepDurationsOption, type StepDurationsMode } from './stepTiming'
 import { assertCredentialsOption } from '../credentials'
 import { captureBaseline, type BaselineCaptureOpts, type BaselineCaptureResult } from './baselineCapture'
 import type { TenantConfig } from './tenantConfig'
+import { assertOpenStreamArgs, createStreamRegistry, type OpenStreamOptions, type ProtocolStreamHandle } from './streamRegistry'
 
 
 import {
@@ -130,6 +131,7 @@ export interface ProtocolClientConfig {
    */
   credentials?: RequestCredentials
   onStatus?: (s: ProtocolStatusEvent) => void
+  /** When the capture ends (`stop()`), with the HCIs; nothing arrives during the session. */
   onResult?: (r: ProtocolResultEvent) => void
   onInterpretation?: (i: ProtocolInterpretationEvent) => void
   
@@ -269,6 +271,15 @@ export interface ProtocolClientHandle {
    *  `startup.timeouts.gateMs`. `sttRuntime` is the runtime of the executor the speech load would run on; it alone is
    *  `'unknown'` when kodec's gate has not answered in time (see `PrepareCacheStatus.sttRuntime`). With `mode: 'record'` it rejects with `UnknownOptionError`: a recording has no models. */
   cacheStatus(): Promise<PrepareCacheStatus>
+  /** Opens the stream of an enrolment before its capture, to hear `baseline.status` / `baseline.computed` while the
+   *  person does the baseline; a later `captureProtocol` of the same `userProtocolId` on this client listens on the
+   *  same connection instead of opening another. The handle closes when the last capture that used it ends
+   *  (`'capture-ended'`), with `close()` (`'closed'`), or when another `openStream` of the same enrolment replaces it
+   *  (`'replaced'`). It does not take the capture's slot. Throws `UnknownOptionError` on an unknown option, on a
+   *  `userProtocolId` that is not a non-empty string and with `mode: 'record'`; `StreamInUseError` while a capture of
+   *  that enrolment uses this client's stream of it (its handle's, or its own), and when called from inside the
+   *  `onClose('replaced')` of a handle of the same enrolment. */
+  openStream(userProtocolId: string, opts?: OpenStreamOptions): ProtocolStreamHandle
 }
 
 
@@ -494,6 +505,9 @@ export function createProtocolClient(config: ProtocolClientConfig): ProtocolClie
   if (mode === 'record') sweepRecordingsAtConstruction(config._recording, config.onWarning)
 
   const transport = buildTransport(config, baseUrl)
+  
+  
+  const streams = mode === 'live' ? createStreamRegistry(transport, { _sleep: config._sleep }) : null
 
   
   
@@ -585,6 +599,7 @@ export function createProtocolClient(config: ProtocolClientConfig): ProtocolClie
           ...(config._KodecCtor ? { _KodecCtor: config._KodecCtor } : {}),
           ...(prepared ? { prepared } : {}),
           ...(keeper ? { keeper } : {}),
+          ...(streams ? { _streams: streams } : {}),
         }, opts) }, { onOver: () => { keeper?.close(); preparer?.captureEnded() } })
       
       
@@ -655,6 +670,11 @@ export function createProtocolClient(config: ProtocolClientConfig): ProtocolClie
     cacheStatus(): Promise<PrepareCacheStatus> {
       if (!preparer) return Promise.reject(new UnknownOptionError('cacheStatus: a recording loads no models, so there is no model cache to read'))
       return preparer.cacheStatus()
+    },
+    openStream(userProtocolId: string, opts?: OpenStreamOptions): ProtocolStreamHandle {
+      if (!streams) throw new UnknownOptionError('openStream: a recording does not use the stream, so there is none to open')
+      assertOpenStreamArgs(userProtocolId, opts)
+      return streams.open(userProtocolId, opts ?? {})
     },
   }
 }

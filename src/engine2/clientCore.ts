@@ -43,6 +43,7 @@ export const CAPTURE_OPTIONS: Record<keyof CaptureProtocolOpts, true> = {
   userProtocolId: true, protocolMechanicId: true, source: true, taxonomy: true, onStarted: true,
   dangerouslyIgnoreCadence: true, sleepBand: true, triggerAnalysis: true, captureId: true,
   discardPending: true, mediaClock: true, gaze: true, interpretation: true, signal: true, transcribe: true,
+  results: true, stepOrder: true,
 }
 
 
@@ -109,7 +110,33 @@ export function assertKnownCaptureOptions(
     )
   }
   assertInterpretationOption(opts)
+  assertResultsOption(opts)
+  assertStepOrderOption(opts)
   assertTranscribeOption(opts)
+}
+
+
+function assertStepOrderOption(opts: CaptureProtocolOpts): void {
+  const order = (opts as { stepOrder?: unknown }).stepOrder
+  if (order === undefined || order === 'strict' || order === 'any') return
+  throw new UnknownOptionError(`captureProtocol: stepOrder must be 'strict' or 'any' (got ${describeValue(order)}).`)
+}
+
+
+
+
+function assertResultsOption(opts: CaptureProtocolOpts): void {
+  const mode = (opts as { results?: unknown }).results
+  if (mode === undefined) return
+  if (mode !== 'fetch' && mode !== 'skip') {
+    throw new UnknownOptionError(`captureProtocol: results must be 'fetch' or 'skip' (got ${describeValue(mode)}).`)
+  }
+  if (mode === 'skip' && opts.triggerAnalysis !== false) {
+    throw new UnknownOptionError(
+      "captureProtocol: results: 'skip' needs triggerAnalysis: false — without reading /results the capture cannot wait " +
+      'for an interpretation. Pass triggerAnalysis: false, or drop results.',
+    )
+  }
 }
 
 
@@ -168,6 +195,19 @@ export function assertLiveOnlyOptionsInRecordMode(opts: CaptureProtocolOpts): vo
     throw new UnknownOptionError(
       'captureProtocol: "interpretation" works only in a live capture — a recording is interpreted by the Engine ' +
       'when it is processed.',
+    )
+  }
+  
+  if (opts.results !== undefined) {
+    throw new UnknownOptionError(
+      'captureProtocol: "results" works only in a live capture — a recording is closed and read when it is processed.',
+    )
+  }
+  
+  if (opts.stepOrder !== undefined) {
+    throw new UnknownOptionError(
+      'captureProtocol: "stepOrder" works only in a live capture for now — a recording follows the plan\'s order; ' +
+      'the record mode will support it later.',
     )
   }
   if (opts.gaze === undefined) return

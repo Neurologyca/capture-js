@@ -222,6 +222,8 @@ export class Engine2Transport {
       .map((s) => ({
         order: typeof s.order === 'number' ? s.order : 0,
         type: String(s.type ?? ''),
+        
+        pid: typeof s.pid === 'string' && s.pid !== '' ? s.pid : null,
         description: typeof s.description === 'string' ? s.description : null,
         category: typeof s.category === 'string' ? s.category : null,
         
@@ -581,6 +583,9 @@ export class Engine2Transport {
       mediaId?: string
       
       
+      stepPid?: string
+      
+      
       framesJson?: string
       signal?: AbortSignal
     },
@@ -607,6 +612,7 @@ export class Engine2Transport {
       
       ...(opts.captureId !== undefined ? { captureId: opts.captureId } : {}),
       ...(opts.mediaId !== undefined ? { mediaId: opts.mediaId } : {}),
+      ...(opts.stepPid !== undefined ? { stepPid: opts.stepPid } : {}),
       ...(opts.sttCutBy !== undefined ? { sttCutBy: opts.sttCutBy } : {}),
       ...(opts.sttByStep !== undefined ? { sttByStep: opts.sttByStep } : {}),
     }
@@ -770,6 +776,8 @@ export class Engine2Transport {
     packetsReceived?: number
     packetsExpected?: number
     missingOrders?: number[]
+    
+    baselineAttemptId?: string
   }> {
     const body = { kpnfile: { order: opts.order, status: opts.final ? 'Final' : 'Partial' }, frames }
     this.warnLandmarkCount(frames, 'baseline')
@@ -820,6 +828,9 @@ export class Engine2Transport {
           packetsExpected: typeof payload?.packetsExpected === 'number' ? payload.packetsExpected : undefined,
           missingOrders: Array.isArray(missing) && missing.every((o) => typeof o === 'number')
             ? (missing as number[])
+            : undefined,
+          baselineAttemptId: typeof payload?.baselineAttemptId === 'string' && payload.baselineAttemptId !== ''
+            ? payload.baselineAttemptId
             : undefined,
         }
       }

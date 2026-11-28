@@ -7,6 +7,167 @@ break, and every breaking change is listed under **Breaking**.
 `@neurologyca/capture` is the browser half of the Neurologyca capture SDK; `@neurologyca/capture-server` is the backend
 half, with its own changelog. The integration guides ship in this package, in its docs folder.
 
+## [0.48.0-rc.0] - 2026-11-28
+
+This is a release candidate, published with the `next` tag: `latest` does not move. Install it with
+`npm install @neurologyca/capture@next` or with the exact version. It carries everything in the 0.47.0 candidate,
+including its restart over an attempt still in "processing", which assumes an Engine that protects a complete attempt
+while it is being computed (see that entry). The baseline events reach `openStream` only from an Engine that has
+deployed them.
+
+Nothing breaks: a page that does not call `openStream` sends the same requests and gets the same events, warnings,
+errors and states as with the previous version, the 0.47.0 candidate. `@neurologyca/capture-server` does not change:
+pair this version with the same one as that candidate, 0.21.0 or the 0.22.0 candidate
+(`@neurologyca/capture-server` 0.22.0-rc.0).
+
+### Added
+
+- **`client.openStream(userProtocolId, opts?)`** on `createProtocolClient` (live): opens the enrolment's event stream
+  before its capture, with the client's token, transport and reconnection, to hear the state of the person's baseline
+  while the baseline is done. A later `captureProtocol` of the same `userProtocolId` on the same client listens on that
+  connection instead of opening a second one, also when it was still starting when `openStream` was called. It returns
+  a `ProtocolStreamHandle` (`userProtocolId`, `closed`, `close()`), which closes when the last capture that used it
+  ends, with `close()`, or when another `openStream` of the same enrolment replaces it; a handle that never reaches a
+  capture must be closed with `close()`. It does not take the pair's capture slot. An unknown option, a present option
+  that is not a function, or a `userProtocolId` that is not a non-empty string throws `UnknownOptionError`; so does `openStream` with
+  `mode: 'record'`, and `createRecordingClient` does not have it.
+- **`OpenStreamOptions`**: `onConnected`, `onBaselineStatus`, `onBaselineComputed`, `onWarning` (`stream.unavailable`,
+  `stream.unknown-event`) and `onClose`, all optional; an exception thrown by one is swallowed and does not cut the
+  connection. **`StreamCloseReason`**: `'closed' | 'capture-ended' | 'replaced'`, passed once to `onClose`; more reasons
+  may be added.
+- **`BaselineStatusEvent`** (`{ status, baselineAttemptId, lastUpdatedAt, raw }`, with `status` a **`BaselineState`**:
+  `'valid' | 'invalid' | 'expired' | 'missing'`) for `baseline.status`, which comes after every connection and
+  reconnection, and **`BaselineComputedEvent`** (`{ status, baselineAttemptId, timestamp, raw }`, `status`
+  `'valid' | 'invalid'`) for `baseline.computed`. A value the SDK does not recognise, or an id or a date that is not a
+  non-empty string, is `null`; `raw` carries the event's data as it came.
+- **`BaselineCaptureResult.baselineAttemptId`** and **`BaselineIncompleteError.baselineAttemptId`** (`string`, optional):
+  the Engine's id for the baseline attempt, from the last answer that carried it. The key is absent when the Engine does
+  not send it. Match the baseline events by this id, ignoring case. The text of `BaselineIncompleteError` does not change.
+- **`StreamInUseError`** (`E_STREAM_IN_USE`, a `ProtocolUsageError`): `openStream` while a capture of that enrolment
+  uses this client's stream of it. `openStream` never opens a second connection to an enrolment that has one in this
+  client; call it again once that capture ends. It also throws when called from inside an `onClose('replaced')` for
+  the same enrolment, so a callback that always reopens cannot loop.
+
+### Changed
+
+- **`baseline.status` and `baseline.computed` are no longer dropped when a stream handle is open**: they reach its
+  `onBaselineStatus` and `onBaselineComputed`. A capture still drops them silently, with no warning.
+
+### Documentation
+
+- The integration guide's baseline section said that `getBaselineInfo()`'s `isValid` only tells whether the baseline
+  expired. It is `true` only for a baseline that has not expired and that the Engine judged valid.
+- The integration guide has a new section, «Baseline before the capture»: the decision rule (a `valid` in either event
+  is enough; an `invalid` counts only with the id of your attempt; always a cap on the wait, with `getBaselineInfo()`
+  behind it), events that arrive twice, early or not at all, the capture token's baseline limits, and how long a handle
+  lives. These events exist only where the Engine has deployed them.
+
+## [0.47.0-rc.0] - 2026-11-27
+
+This is a release candidate, published with the `next` tag: `latest` does not move. Install it with
+`npm install @neurologyca/capture@next` or with the exact version. Its restart over an attempt still in "processing"
+(under **Changed**) assumes an Engine that protects a complete attempt while it is being computed. Against an Engine
+that does not do so yet, a reload in that window restarts the attempt and that whole capture is lost, where 0.46.1
+rejected the reload with `E_SESSION_DIRTY`.
+
+Nothing breaks: with the options you pass today, a capture sends the same requests and produces the same events,
+warnings, errors and states as with 0.46.1, except for the changes under **Changed** and **Fixed** (among them a reload
+over an attempt still in "processing"). Pair this version with `@neurologyca/capture-server` 0.22.0-rc.0 if you want its
+`participant` option; 0.21.0 keeps working with it.
+
+### Added
+
+- **`captureProtocol({ results: 'skip' })`** (experimental): closes a capture without reading `/results`, for a page
+  used by the person being captured, whose token may close the capture but not read its results. The capture ends in
+  `complete` as soon as the Engine reports the session `completed`; `stop()` returns `hcis`, `hcisByStep` and
+  `frameCount` as `null`, and there is no `onResult`. Your backend reads the results afterwards. It requires
+  `triggerAnalysis: false`: any other value, or an unknown value of `results`, throws `UnknownOptionError` before
+  anything is touched. The default is `'fetch'`, today's behaviour. Not accepted in record mode. A capture that reuses
+  the `captureId` of a session that already existed (a reloaded page) ends in `timeout`: pass a new `captureId` on
+  every page load.
+- **`captureProtocol({ stepOrder: 'any' })`** (experimental, not recommended yet): the steps of the plan open by their
+  `order`, in the order you present them, once each. Its limits, each explained in the integration guide:
+  - until the Engine deploys its fix, a session whose steps did not run in the plan's order gets no session HCIs, and
+    an interpreted protocol receives a poorer interpretation;
+  - `stop()` accepts steps that did not run only if all of them are `optional: true`, and finishing without them
+    needs an Engine that accepts it: otherwise `stop()` ends in `timeout` with no other signal;
+  - `end()` and `run()` hold the step's Final until the next `start()`, `run()` or `stop()`, so a failure of
+    that Final comes out in the call that sends it, with the `stepOrder` of the held step;
+  - call `stop()` at once after the last `end()`: more than 300 s later, the closing Final is refused with a 409;
+  - closing the tab between the last `end()` and `stop()` loses the whole capture;
+  - reloading the page with a Final held leaves that step without its Final unless it is presented again;
+  - restarting a capture needs the first step presented to be step 1.
+
+  A step outside the plan, or one that already ran, throws `StepSequenceError`; a declared `mediaPid` that is not
+  one of the opened step's media throws `MediaUnknownError` (`E_MEDIA_UNKNOWN`) before anything is sent. A step that
+  produced no sendable frame throws `EmptyStepError` at its `end()`, as with `'strict'`, and can be presented again. Every
+  packet of a step whose `pid` is a uuid carries it as `stepPid`. The default is `'strict'`: the plan's order and
+  the requests of 0.46.1. Not accepted in record mode, which follows the plan's order.
+- **`PlanStep.pid`** (`string | null`, optional in the type): the step's public id in the Engine's script (`null` when the
+  Engine does not send it), now copied into the plan in every mode. With `stepOrder: 'strict'` nothing sends it.
+- **`E_RESULTS_FORBIDDEN`** (through `onError`, `recoverable: false`): `/results` answered a 403 that the SDK
+  recognises as final, the Engine's `CAPTURE_TOKEN_SCOPE` or the `E_ROUTE_CLOSED` of a `capture-server` proxy with
+  `participant: true`. The SDK stops reading results at once and the capture goes on without them, as a capture
+  whose results never arrive (with `triggerAnalysis: false`, it ends in `timeout`). Pass `results: 'skip'` with
+  such a token. On `/analyze` and `/analyze/stream`, a 403 `E_ROUTE_CLOSED` gives the
+  `analysis.out-of-token-scope` warning, as the Engine's `CAPTURE_TOKEN_SCOPE` already did; its message says that
+  proxy does not let the page request an interpretation, and to capture with `triggerAnalysis: false` and
+  `results: 'skip'`. Any other 403 is read
+  as in 0.46.1.
+
+### Changed
+
+- **Reloading the page after a step closed no longer waits about five minutes when the new load uses a new
+  `captureId`.** If the previous attempt is still `processing`, the first packet of the new capture closes it and the
+  capture goes on from step 1, instead of rejecting with `E_SESSION_DIRTY` until 300 s after its last packet. With the
+  same `captureId` it still rejects with `E_SESSION_DIRTY`, now with a message that says to use a new one; with no
+  `captureId` on the previous attempt, as in 0.46.1. `onWarning` gives `session.restarted-over-open` for this case
+  too, with its own message (a recording being processed still ends with `POSITION_RESERVED` at the `/context`). Every
+  `/cancel` the SDK sends on this path carries `?captureId=`, so it never closes the previous attempt: a proxy of your
+  own must forward that query string on `/cancel` (`createEngineProxy` does). If `/context` fails on this path (other
+  than with `POSITION_ALREADY_COMPLETED`, which keeps 0.46.1's text), the `context.failed` warning says not to
+  invalidate the pair with a `/cancel` without a `captureId`. Against an Engine that does not protect a complete
+  attempt yet, a reload while it is being computed closes it.
+- **Where the Engine protects a complete attempt still being computed**, the new capture ends with `E_CONFLICT`
+  (`reason: 'ATTEMPT_COMPLETE'`, new in `CONFLICT_REASONS`; `conflict.raw.stepsDeclared` carries the steps it declared).
+  Do not retry: tell the person it was already finished and read its results when it is done.
+- **`baseline.status` and `baseline.computed` on the protocol stream no longer give `stream.unknown-event`**: the
+  SDK knows them and drops them silently, once the Engine sends them.
+- **A 403 `CAPTURE_TOKEN_SCOPE` from `/results` stops at once with `E_RESULTS_FORBIDDEN`** (see **Added**). The
+  Engine also gives that reason to an ordinary capture token used outside its scope (another mechanic or another
+  capture): 0.46.1 re-read `/results` every 3 s until its deadline (240 s) and then emitted `E_HTTP`; no retry could
+  succeed.
+- **`bugs.url`** in `package.json` now points to the organization's support page.
+- **`SECURITY.md`**: vulnerabilities are reported by email to a dedicated security address; it links the
+  organization's security policy, which prevails over it, and asks not to include personal, face or voice data in
+  reports.
+
+### Deprecated
+
+- **The `hci.warning` code and `ProtocolWarningEvent.hci`**: the Engine has stopped sending this event. It is still
+  delivered to `onWarning`, with its `hci`, whenever an Engine sends it; it will be removed in a later version. For
+  warnings that call for an action, use the micro-interventions (`interruption.offered`).
+
+### Fixed
+
+- **A capture that started while another attempt of the position was open no longer cancels that attempt.** Its
+  `abort()`, a lost camera or a failed send now cancels with this capture's `captureId` (`?captureId=`), whatever
+  `captureId` the open attempt in `"sending"` carries (another one, none yet, or this same one), as on the restart
+  over `"processing"`, so the Engine closes nothing else. With 0.46.1 such a cancel closed the previous attempt, even
+  once it was complete and being computed. A capture that starts with no attempt open cancels as before. A proxy of
+  your own must forward that query string on `/cancel` (`createEngineProxy` does). If `/context` fails on that path
+  (other than with `POSITION_ALREADY_COMPLETED`), `context.failed` says not to invalidate the pair with a `/cancel`
+  without a `captureId`.
+- **The trailing slashes of `uploadRecording`'s `url`** (also in `abandonUpload`) **and
+  the `[...]` spans of the `startup.messages` overrides are now processed in linear time**: both could take
+  quadratic time on a value with many repeated slashes or unclosed brackets. The results are identical.
+
+### Documentation
+
+- The integration guide's part on `'ladder-exhausted'` now names the limit kodec documents: a duplicated tab, a
+  window opened with `opener` and a same-origin iframe share the tab's identity, so reading kodec's state in one
+  while another is loading the speech model can still record a false mark.
+
 ## [0.46.1] - 2026-11-27
 
 Requires `@neurologyca/kodec` 5.0.2 (it was 5.0.0); your package manager installs it with this package. This

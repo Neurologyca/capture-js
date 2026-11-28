@@ -62,7 +62,13 @@ export class BaselineRequestError extends ProtocolUsageError { readonly code = '
 
 export class BaselineIncompleteError extends ProtocolUsageError {
   readonly code = 'E_BASELINE_INCOMPLETE'
-  constructor(message: string, readonly missingOrders: number[] | null) { super(message) }
+  /** The Engine's id for the baseline attempt; absent when no 202 carried it. */
+  
+  declare readonly baselineAttemptId?: string
+  constructor(message: string, readonly missingOrders: number[] | null, baselineAttemptId?: string) {
+    super(message)
+    if (baselineAttemptId !== undefined) this.baselineAttemptId = baselineAttemptId
+  }
 }
 
 
@@ -148,6 +154,11 @@ export class PrepareError extends ProtocolUsageError {
 
 
 export class UnknownOptionError extends ProtocolUsageError { readonly code = 'E_UNKNOWN_OPTION' }
+
+
+
+
+export class StreamInUseError extends ProtocolUsageError { readonly code = 'E_STREAM_IN_USE' }
 
 
 

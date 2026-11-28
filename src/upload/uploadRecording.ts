@@ -9,6 +9,7 @@ import type { ProtocolWarningEvent } from '../engine2/types'
 import { UploadRecordingError, type UploadRecordingErrorCode } from './errors'
 import { browserLocks, uploadLockName } from './lockName'
 import { parseRetryAfter } from '../retryAfter'
+import { trimTrailingSlashes } from '../trailingSlashes'
 export { parseRetryAfter }
 
 export interface UploadRecordingOptions {
@@ -118,7 +119,7 @@ function context(where: string, opts: AbandonUploadOptions & { retries?: number 
   const retries = opts.retries ?? DEFAULT_RETRIES
   if (!Number.isSafeInteger(retries) || retries < 0) throw new TypeError(`${where}: retries must be a whole number ≥ 0`)
   return {
-    base: opts.url.replace(/\/+$/, ''),
+    base: trimTrailingSlashes(opts.url),
     fetch: opts._fetch ?? ((input, init) => fetch(input, init)),
     sleep: opts._sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms))),
     retries, credentials: opts.credentials ?? 'same-origin', headers: opts.headers, signal: opts.signal,

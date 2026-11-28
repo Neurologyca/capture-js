@@ -8,6 +8,7 @@ import { buildEnginePath, matchEngineRoute, type EngineRouteName, type EngineRou
 import { readJsonBody } from './proxyBody'
 import { MINT_TIMEOUT_MS, assertEngineBaseUrl } from './http'
 import { isTokenSource, mintFailure, type TokenSource } from './tokenSource'
+import { trimTrailingSlashes } from './trailingSlashes'
 
 
 
@@ -36,7 +37,15 @@ export interface CreateEngineProxyOptions {
   
   
   
+  
+  
   onError?: HandlerErrorHook
+  /**
+   * Experimental. `true` closes `results`, `analyze` and `analyze-stream` with 403 `E_ROUTE_CLOSED` (without calling
+   * `authorize` or the Engine) and rewrites `triggerAnalysis` to `false` on `/process-kpn-emo`, telling `onError` once.
+   * The stream is not touched. Default `false`.
+   */
+  participant?: boolean
 }
 
 
@@ -73,6 +82,8 @@ const NOSNIFF = { 'x-content-type-options': 'nosniff' }
 
 const NO_RETRY_ON_401: ReadonlySet<EngineRouteName> = new Set<EngineRouteName>(['analyze', 'analyze-stream'])
 
+const CLOSED_TO_PARTICIPANT: ReadonlySet<EngineRouteName> = new Set<EngineRouteName>(['results', 'analyze', 'analyze-stream'])
+
 
 
 function untilAborted<T>(p: Promise<T>, signal: AbortSignal): Promise<T> {
@@ -107,6 +118,12 @@ export function createEngineProxyWith(opts: CreateEngineProxyOptions, internals:
   if (!Number.isSafeInteger(maxBody) || maxBody <= 0) throw new TypeError('createEngineProxy: maxBodyBytes must be a positive integer')
   assertCors(opts.cors, 'createEngineProxy')
   assertOnError(opts.onError, 'createEngineProxy')
+  if (opts.participant !== undefined && typeof opts.participant !== 'boolean') {
+    throw new TypeError('createEngineProxy: participant must be a boolean')
+  }
+  const participant = opts.participant === true
+  
+  let rewriteReported = false
   const timeoutScale = internals.timeoutScale ?? 1
   
   if (typeof timeoutScale !== 'number' || !Number.isFinite(timeoutScale) || timeoutScale <= 0 ||
@@ -115,7 +132,7 @@ export function createEngineProxyWith(opts: CreateEngineProxyOptions, internals:
   }
   const scaled = (ms: number) => Math.max(1, Math.round(ms * timeoutScale))
 
-  const base = opts.baseUrl.replace(/\/+$/, '')
+  const base = trimTrailingSlashes(opts.baseUrl)
   const mount = opts.mountPath
   const doFetch = opts.fetch ?? fetch
   const { tokens, authorize, cors, onError } = opts
@@ -138,6 +155,9 @@ export function createEngineProxyWith(opts: CreateEngineProxyOptions, internals:
       if (m.status === 405) return out(errorResponse(405, 'E_METHOD_NOT_ALLOWED', 'method not allowed for this route'))
       if (m.status === 400) return out(errorResponse(400, 'E_BAD_REQUEST', 'ids in the path must be lower-case uuids'))
       return out(errorResponse(404, 'E_ROUTE_NOT_ALLOWED', 'route not allowed'))
+    }
+    if (participant && CLOSED_TO_PARTICIPANT.has(m.spec.name)) {
+      return out(errorResponse(403, 'E_ROUTE_CLOSED', 'this route is closed to the participant'))
     }
     
     
@@ -164,8 +184,14 @@ export function createEngineProxyWith(opts: CreateEngineProxyOptions, internals:
       if (mediaType(req) !== 'application/json') {
         return out(errorResponse(415, 'E_UNSUPPORTED_MEDIA_TYPE', 'Content-Type must be application/json'))
       }
-      const v = await readJsonBody(req, m.spec, maxBody)
+      const v = participant
+        ? await readJsonBody(req, m.spec, maxBody, { forceTriggerAnalysisFalse: true })
+        : await readJsonBody(req, m.spec, maxBody)
       if (!v.ok) return out(errorResponse(v.status, v.code, v.message))
+      if (v.rewrote && !rewriteReported) {
+        rewriteReported = true
+        reportError(onError, new Error('participant: triggerAnalysis was rewritten to false before forwarding'), { piece: 'proxy', route: 'frames' })
+      }
       text = v.text
       if (m.spec.idsFrom === 'body') { up = v.up; pm = v.pm }
     }

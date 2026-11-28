@@ -79,6 +79,9 @@ export interface BaselineCaptureResult {
    *  cannot see a packet lost after the Final. Compare against `packets` for that case. */
   packetsExpected: number | null
   packets: number
+  /** The Engine's id for this baseline attempt, from the last 202 that carried one (the Final's). Absent (the key is
+   *  not there) when no 202 carried it. */
+  baselineAttemptId?: string
 }
 
 export interface BaselineCaptureOpts {
@@ -234,6 +237,7 @@ async function runBaseline(
   
   const serverFinal: { packetsReceived: number | null; packetsExpected: number | null; missingOrders: number[] | null } =
     { packetsReceived: null, packetsExpected: null, missingOrders: null }
+  let baselineAttemptId: string | undefined
   let receivedTotal: number | null = null
   let noMetaTotal: number | null = null
   let packets = 0
@@ -559,6 +563,8 @@ async function runBaseline(
       if (out.packetsReceived != null) serverFinal.packetsReceived = out.packetsReceived
       if (out.packetsExpected != null) serverFinal.packetsExpected = out.packetsExpected
       if (out.missingOrders != null) serverFinal.missingOrders = out.missingOrders
+      
+      if (out.baselineAttemptId !== undefined) baselineAttemptId = out.baselineAttemptId
     }
     return out.ok ? { ok: true } : out
   }, {
@@ -669,6 +675,7 @@ async function runBaseline(
     packetsExpected: serverFinal.packetsExpected,
     framesSent, framesReceived: receivedTotal, framesReceivedWithoutFeaturesMeta: noMetaTotal,
     framesSentWithoutFeaturesMeta, framesWithoutPose, packets,
+    ...(baselineAttemptId !== undefined ? { baselineAttemptId } : {}),
   }
 
   function verdict(outcome: SendOutcome): Error | null {
@@ -687,6 +694,7 @@ async function runBaseline(
         `did NOT compute the baseline: packet(s) ${serverFinal.missingOrders.join(', ')} never arrived. The user has ` +
         'no baseline — capture it again.',
         serverFinal.missingOrders,
+        baselineAttemptId,
       )
     }
     
@@ -697,6 +705,7 @@ async function runBaseline(
         `this client sent ${packets} packets and the Engine only accounted for ${serverFinal.packetsExpected}. The ` +
         'baseline was computed without the rest, or not at all — capture it again.',
         null,
+        baselineAttemptId,
       )
     }
     return null

@@ -157,7 +157,7 @@ vivo y `onStartupStage`, que vale también en grabación) y `onRecording`, que s
 | Callback | Cuándo | Qué conviene saber |
 |---|---|---|
 | `onStatus` | En cada cambio de fase | `{ status, stepOrder? }` |
-| `onResult` | Cuando hay HCIs | Trae `hcis`, `hcisByStep`, `frameCount` y el `raw` entero |
+| `onResult` | Cuando termina la captura (`stop()`), con los HCIs; durante la sesión no llega nada | Trae `hcis`, `hcisByStep`, `frameCount` y el `raw` entero |
 | `onInterpretation` | Cuando hay interpretación | Por defecto llega con `structured`/`metadata` y, si vino de `POST /analyze` y el Engine lo dijo, `fromCache`. Con `interpretation: 'stream'` llega tras `synthesis`, sin `structured`/`metadata` completos — ver `onInterpretationDetails`. `SessionReport.interpretationSource` dice de dónde salió: `'sse'`, `'analyze-cache'`, `'analyze-generated'`, `'analyze'`, `'stream'` o `null` |
 | `onInterpretationDetails` | **Como mucho una vez**, justo después de `onInterpretation` por defecto; con `interpretation: 'stream'`, sólo si `done` llega a tiempo y normalmente DESPUÉS de que `stop()` haya resuelto | `{ structured?, metadata?, raw }`. Nadie lo espera dentro del SDK. ⚠️ En `'stream'`, si vas a persistir `structured`/`metadata`, espera a este callback (con plazo acotado) antes de guardar. Ver §1.4 y `INTEGRATION.es.md` §3.3 |
 | `onProgress` | Sólo con `interpretation: 'stream'` | `({ phase, route: 'analyze/stream' })` en el cliente. `phase` lleva el nombre de fase del Engine (`emotional`). Con `onProgress` las fases no salen por `onWarning`; sin él siguen saliendo como `analyze.progress` (obsoleto) |
@@ -406,6 +406,30 @@ mientras la persona hace otra cosa, y en un móvil modesto eso cuenta.
   `recording.option-ignored`, que lo explica: una grabación no carga modelos, y `captureBaseline` no conserva nada en
   modo grabación. `createRecordingClient` la rechaza con `E_UNKNOWN_OPTION`, como cualquier clave que no conoce.
 
+### 1.15 · `client.openStream` — `OpenStreamOptions`
+
+Solo en vivo, en `createProtocolClient` (no en `createRecordingClient`; con `mode: 'record'` lanza
+`E_UNKNOWN_OPTION`). `client.openStream(userProtocolId, opts?)` abre el stream de la asignación antes de su captura, para
+oír los eventos del baseline mientras la persona lo hace, y el `captureProtocol` de ese `userProtocolId` en el mismo
+cliente reutiliza su conexión. Cuesta una conexión con el Engine mientras el handle esté abierto. El flujo entero, la
+regla de decisión y los límites están en [`INTEGRATION.es.md`](INTEGRATION.es.md) §3.3, «Baseline antes de la captura».
+
+Las cinco opciones son callbacks, todas opcionales; una excepción que lance una se traga y no corta la conexión.
+Cualquier otra clave lanza `E_UNKNOWN_OPTION` antes de abrir nada. También una de las cinco cuando está y no es una
+función, y un `userProtocolId` que no sea un texto no vacío.
+
+| Opción | Recibe | Cuándo |
+|---|---|---|
+| `onConnected` | — | El stream conectó, otra vez tras cada reconexión |
+| `onBaselineStatus` | `BaselineStatusEvent`: `{ status, baselineAttemptId, lastUpdatedAt, raw }` | `baseline.status`, el estado del baseline guardado (un `BaselineState`: `'valid' \| 'invalid' \| 'expired' \| 'missing'`, o `null`), tras cada conexión |
+| `onBaselineComputed` | `BaselineComputedEvent`: `{ status, baselineAttemptId, timestamp, raw }` | `baseline.computed`, un intento terminó de calcularse (`'valid' \| 'invalid'`, o `null`) |
+| `onWarning` | `ProtocolWarningEvent` | `stream.unavailable` (una vez, si no ha conectado en tres intentos) y `stream.unknown-event` (una vez por evento desconocido) |
+| `onClose` | `StreamCloseReason`: `'closed' \| 'capture-ended' \| 'replaced'` | Una vez, de forma síncrona: `close()`, el final de la última captura que lo usó, u otro `openStream` de la misma asignación. Puede ganar motivos |
+
+Devuelve un `ProtocolStreamHandle`: `userProtocolId`, `closed` y `close()` (idempotente). Mientras una captura de esa
+asignación usa el stream que este cliente tiene de ella, `openStream` lanza `StreamInUseError` (`E_STREAM_IN_USE`);
+también lanza si se llama desde dentro de un `onClose('replaced')` de la misma asignación.
+
 ---
 
 ## 2 · `TenantConfig` — el `neuro.config.json`
@@ -455,7 +479,7 @@ credenciales viven en el entorno de tu backend y sólo ahí.
 
 ## 3 · `CaptureProtocolOpts` — una captura
 
-`client.captureProtocol(opts)`. Quince campos. **Cualquier otro
+`client.captureProtocol(opts)`. Diecisiete campos. **Cualquier otro
 lanza `UnknownOptionError` antes de tocar la cámara**, y si la opción es del cliente dice que va en
 `createProtocolClient`. Un valor `undefined` no cuenta como opción.
 
@@ -480,7 +504,9 @@ canvas y la captura puede caer a ~1 frame/s. Mantén la pestaña visible.
 | `captureId` | `string` (uuid) | minteado | El identificador de la captura; ver §1.10. Una forma que no sea uuid lanza `UnknownOptionError` |
 | `triggerAnalysis` | `boolean` | **ausente = `true`** | ¿Se le pide al Engine que interprete esta captura? **Ausente es sí**, exactamente lo que hacían todas las capturas antes de que la opción existiera; sólo un `false` explícito la apaga. Con `false` el `Final` del último step viaja con `triggerAnalysis: false` y `stop()` termina en `complete` justo después de `onResult`, **sin esperar el aviso del Engine ni llamar a `/analyze` o `/analyze/stream`** — y en `timeout` si `/results` no llegó a entregarse (`E_HTTP`/`E_RESULTS_EMPTY`): nunca un `complete` sin `onResult`. Los HCIs no cambian. Un evento de fin de la interpretación que llegue por el SSE durante una captura así **se ignora**: el stream es por inscripción, así que sería de otra posición. ⚠️ **Lo que pierdes, y nada falla para avisarte:** la interpretación de esa sesión (no se llama al servicio de interpretación). La interpretación se puede pedir **después** con `client.analyze(up, pm)`, que trabaja sobre la **última** sesión `completed` de ese par (según el contrato del Engine) — la tuya, si no se ha completado otra después. `SessionReport.triggerAnalysis` deja constancia de lo que se pidió, para que una interpretación ausente no se lea como un fallo. `mechanicComplete` **no** cambia: sigue cerrando la mecánica. Va por captura y no por cliente: `createProtocolClient` la sigue rechazando (§1.8) |
 | `interpretation` | `'engine' \| 'stream'` | **ausente = `'engine'`** | Quién genera la interpretación. `'engine'`: la genera el Engine una sola vez en el último `Final`, la guarda, y `stop()` espera su aviso (y llama una vez a `/analyze` si no llega). `'stream'`: el `Final` no la pide y `stop()` abre `/analyze/stream` (con `onProgress`) y, si falla, `/analyze`; una generación que el Engine **no guarda**. Con `triggerAnalysis: false` es un error de opciones; en el modo grabación se rechaza. Tipo exportado: `InterpretationMode` |
-| `discardPending` | `boolean` | ausente | Sólo tras un 409 `POSITION_RESERVED` **y después de que la persona confirme**: repite la captura cerrando como **descartado** a quien ocupa la posición: una grabación pendiente o una que se envía, que ya no se podrá procesar; en `mode: 'record'` (que exige `recording.reserve`), también una captura en vivo, que se corta a mitad. Sólo `true` manda algo; el SDK nunca lo manda por su cuenta. Si el SDK ve el intento en `processing`, no llega al Engine; pero el Engine no protege `processing` del descarte, así que un intento que pase a `processing` entre esa comprobación y el `/context` se descarta igual. Requiere la reserva de posición del Engine (`INTEGRATION.es.md` §7.3) |
+| `results` | `'fetch' \| 'skip'` | **ausente = `'fetch'`** | **Experimental.** `'skip'`: la captura termina en `complete` en cuanto el Engine da la sesión por `completed` (leída por `/sessions`, como siempre), **sin leer `/results`**: `stop()` devuelve `hcis`, `hcisByStep` y `frameCount` a `null`, y no hay `onResult` ni `results-ready`. Sin una sesión `completed` nueva dentro de `outcomeDeadlineMs`, `E_RESULTS_TIMEOUT` y `timeout`, como con `'fetch'`; un `processing.error` termina en `invalidated`, y tampoco entonces se leen los resultados. Sirve para un token que puede cerrar su captura pero no leer resultados (el Engine responde 403 ahí); los resultados los lee después quien pueda, con `client.retrieveResults(up, pm)`. ⚠️ `complete` necesita una sesión creada **después** de que empezara la captura: si ya existía una sesión de ese par con el mismo `captureId` (una página recargada con el mismo id), no se ve nunca y la captura acaba en `timeout` aunque esté entera — mintea un `captureId` nuevo en cada carga. **Exige `triggerAnalysis: false`**: cualquier otro valor (ausente incluido) lanza `UnknownOptionError` antes de tocar nada, y también un valor que no sea `'fetch'` ni `'skip'`. **Sólo en vivo**: en `mode: 'record'` y en `createRecordingClient` lanza `UnknownOptionError`. Ver [`INTEGRATION.es.md` §3.7](INTEGRATION.es.md#37--experimental) |
+| `stepOrder` | `'strict' \| 'any'` | **ausente = `'strict'`** | **Experimental, todavía no recomendado**: hasta que el Engine despliegue su arreglo, una sesión cuyos steps no corrieron en el orden del plan se queda sin las HCIs de sesión, y un protocolo interpretado recibe una interpretación peor. `'strict'`: los steps corren en el orden del plan, exactamente como antes de que la opción existiera, y los paquetes son los mismos. `'any'`: los steps del plan se abren en cualquier orden y la captura puede terminar sin los `optional` que no se mostraron; cada paquete de un step lleva además el `PlanStep.pid` de ese step como `stepPid` (sólo si tiene forma de uuid), y `step` sigue siendo el `order` del plan. Cualquier otro valor lanza `UnknownOptionError` antes de tocar nada. **Sólo en vivo**: en `mode: 'record'` y en `createRecordingClient` lanza `UnknownOptionError` (el modo grabación lo admitirá más adelante). Con `'any'` el Final de cada step se retiene hasta el step siguiente o `stop()`: qué cambia eso, y sus límites, en [`INTEGRATION.es.md` §3.7](INTEGRATION.es.md#37--experimental) |
+| `discardPending` | `boolean` | ausente | Sólo tras un 409 `POSITION_RESERVED` **y después de que la persona confirme**: repite la captura cerrando como **descartado** a quien ocupa la posición: una grabación pendiente o una que se envía, que ya no se podrá procesar; en `mode: 'record'` (que exige `recording.reserve`), también una captura en vivo, que se corta a mitad. Sólo `true` manda algo; el SDK nunca lo manda por su cuenta. Sobre un intento que el SDK ve en `processing`, sólo llega al Engine con la opción cuando ese intento es de otra captura (una recarga con un `captureId` nuevo); con el mismo `captureId`, o sin ninguno, rechaza antes con `E_SESSION_DIRTY`. Requiere la reserva de posición del Engine (`INTEGRATION.es.md` §7.3) |
 | `mediaClock` | `() => number \| null` | ausente | Se llama en **cada frame**, en el momento en que se monta, y lo que devuelve viaja como `mediaTimeMs`: la posición del reproductor del estímulo en ese instante, en ms enteros. Devuelve `Math.round(video.currentTime * 1000)` del `<video>` del estímulo (no el de la cámara), o `null` en un step sin estímulo o cuando ya terminó. Léelo aquí y no al enviar: un paquete son ~6,6 s, y leído al enviarlo todos sus frames llevarían el mismo valor. `null`, `NaN`, un negativo o una función que lanza dejan el campo fuera, y el frame se envía igual. En `mode: 'record'` no se lee: usa `trackStimulus(order, el)` (`INTEGRATION.es.md` §4.1), y la repetición calcula `mediaTimeMs` desde el manifiesto |
 | `gaze` | `GazeTracker` | ausente | El eyetracker, de `createGazeTracker()`. Con él, cada frame de kodec pasa por el eyetracker y, una vez calibrado, viaja con su bloque `gaze` (la mirada y dónde está el estímulo, en % de la ventana); sin él la captura no cambia. La calibración y los recalibrados los pide la app y los dibuja ella: §3.2. **Sólo en vivo**: en `mode: 'record'` lanza `UnknownOptionError` |
 | `signal` | `AbortSignal` | ausente | Cancela el arranque. Abortado antes de que `captureProtocol` resuelva, rechaza con `CaptureAbortedError` (`E_CAPTURE_ABORTED`; su `stage` dice dónde estaba) tras soltar lo abierto: la cámara, el micrófono, el hueco del par y, si ya se había llamado a `/context`, la sesión del Engine (el SDK espera a que esa llamada acabe y la cancela). Abortado después, no hace nada: termina con `abort()` o `stop()` del handle. En grabación, igual hasta que `captureProtocol` resuelve. En `captureBaseline` vale hasta que el último paquete sale hacia el Engine. Ver §7.2 |
@@ -703,6 +729,7 @@ hacen falta mucho.
 | `StepTiming`, `StepDurationsMode` | Los tipos de `session.stepTiming()` y de la opción `stepDurations` (§1.13). También en `@neurologyca/capture/record` |
 | `createGazeTracker(opts?)`, `DEFAULT_CALIBRATION_POINTS`, `DEFAULT_RECALIBRATION_POINTS` | El eyetracker que se pasa como `captureProtocol({ gaze })`, y sus rejillas por defecto: 25 puntos para calibrar y 5 para recalibrar (§3.2) |
 | `consumeSse(stream, onEvent)` | Lector de SSE puro: consume un `ReadableStream` y llama a `onEvent(event, data)` por cada trama, con el JSON ya parseado. Sin `fetch` y sin DOM. Tiene un tope de 4 MB de búfer, para que un stream que nunca cierre una trama no se coma la memoria de la pestaña |
+| `PlanStep.pid` | **Experimental** (sólo se envía con `stepOrder: 'any'`, [`INTEGRATION.es.md` §3.7](INTEGRATION.es.md#37--experimental)). El id público del step en el guion del Engine, en todo plan (`plan.steps[].pid`); `null` cuando el Engine no lo manda. Con `stepOrder: 'any'` viaja como `stepPid` en los paquetes del step (§3); con `'strict'` nada lo envía |
 
 ### 7.1 · `@neurologyca/capture/helpers` — plataforma y datos, sin DOM, estilos ni textos
 
@@ -1014,7 +1041,7 @@ Todo lo que está apagado por defecto en este SDK, y por qué:
 
 ## 9 · Cómo se cuentan los campos
 
-- **Los recuentos** (39 campos públicos del cliente, 11 de `ReplayConfig` y 7 de `ReplayInput`, 14 callbacks, 16 eventos reenviados, 13 campos de `TranscribeConfig`, 7 de `KodecTuning`, 9 fragmentos prohibidos) están
+- **Los recuentos** (39 campos públicos del cliente, 11 de `ReplayConfig` y 7 de `ReplayInput`, 14 callbacks, 5 de `OpenStreamOptions`, 16 eventos reenviados, 13 campos de `TranscribeConfig`, 7 de `KodecTuning`, 9 fragmentos prohibidos) están
   contados sobre la **estructura** de los tipos públicos —los campos de cada interfaz, los elementos de cada lista—.
 - **Las cifras de fps** (un móvil Android de gama alta, un portátil con GPU integrada AMD) son rangos de sesiones reales, no garantías: mide en tus
   dispositivos.

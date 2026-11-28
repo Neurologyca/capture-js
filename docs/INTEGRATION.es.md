@@ -1132,7 +1132,7 @@ silencio, con 200. El constructor lanza si falta, y lanza también si le pasas u
 motivo escrito en el mensaje. `triggerAnalysis` es el único de esos que **volvió, pero por captura**:
 ver «Capturar sin interpretación», más abajo.
 
-El handle expone seis cosas:
+El handle expone siete cosas:
 
 | Método | Qué hace |
 |---|---|
@@ -1141,7 +1141,8 @@ El handle expone seis cosas:
 | `retrieveResults(up, pm)` | Los HCIs guardados, sin capturar nada |
 | `analyze(up, pm)` | Pide la interpretación. Lanza `AnalysisFailedError` si vuelve `status: "failed"` |
 | `getBaselineInfo(userId)` | El baseline del usuario, o `null` si no tiene |
-| `captureBaseline(opts)` | Graba el baseline del usuario y lo manda al Engine. `{ userId, source, durationMs?, onStarted?, onProgress?, signal? }`. `durationMs` por defecto **30 000**, rango `[1 000, 60 000]`, entero — fuera de ahí lanza `BaselineRequestError` (§7.2) **antes** de abrir la cámara. Devuelve `{ complete, missingOrders, packetsReceived, packetsExpected, framesSent, framesReceived, framesReceivedWithoutFeaturesMeta, framesSentWithoutFeaturesMeta, framesWithoutPose, packets }`. `complete` es `true` (el Engine confirmó la secuencia entera) o `null` (el Engine no lo informó); **nunca `false`**, porque una captura incompleta lanza `BaselineIncompleteError` (§7.2) en lugar de resolver — `framesReceivedWithoutFeaturesMeta` es lo que el SERVIDOR confirmó (`null` si no lo dijo); `framesSentWithoutFeaturesMeta` es lo que EL CLIENTE contó él mismo entre lo que sí mandó, nunca `null`. Una sola captura por `userId` a la vez en esta página — una segunda mientras la primera sigue en vuelo también lanza `BaselineRequestError` (§7.2) |
+| `openStream(userProtocolId, opts?)` | Abre el stream de la asignación antes de su captura, para oír los eventos del baseline; el `captureProtocol` de ese `userProtocolId` en este cliente reutiliza su conexión. Ver §3.3, «Baseline antes de la captura» |
+| `captureBaseline(opts)` | Graba el baseline del usuario y lo manda al Engine. `{ userId, source, durationMs?, onStarted?, onProgress?, signal? }`. `durationMs` por defecto **30 000**, rango `[1 000, 60 000]`, entero — fuera de ahí lanza `BaselineRequestError` (§7.2) **antes** de abrir la cámara. Devuelve `{ complete, missingOrders, packetsReceived, packetsExpected, framesSent, framesReceived, framesReceivedWithoutFeaturesMeta, framesSentWithoutFeaturesMeta, framesWithoutPose, packets, baselineAttemptId? }`. `baselineAttemptId` es el id del Engine para el intento (ausente cuando no lo manda; §3.3, «Baseline antes de la captura»). `complete` es `true` (el Engine confirmó la secuencia entera) o `null` (el Engine no lo informó); **nunca `false`**, porque una captura incompleta lanza `BaselineIncompleteError` (§7.2) en lugar de resolver — `framesReceivedWithoutFeaturesMeta` es lo que el SERVIDOR confirmó (`null` si no lo dijo); `framesSentWithoutFeaturesMeta` es lo que EL CLIENTE contó él mismo entre lo que sí mandó, nunca `null`. Una sola captura por `userId` a la vez en esta página — una segunda mientras la primera sigue en vuelo también lanza `BaselineRequestError` (§7.2) |
 
 La sesión se conduce por steps:
 
@@ -1161,7 +1162,7 @@ await session.stop()      // closes the session, waits for the results and asks 
 **El orden es estricto y no se salta ninguno.** Un hueco en la numeración deja el step esperando para
 siempre mientras todas las respuestas siguen siendo 202. `session.plan` te da los steps ya ordenados
 por `order` — el servidor no garantiza que vengan ordenados y quién es el último decide dónde va el
-`triggerAnalysis`.
+`triggerAnalysis`. Con `stepOrder: 'any'` (experimental) eso cambia: §3.7.
 
 ### 3.2 · `stop()` y su `CaptureOutcome`
 
@@ -1499,8 +1500,9 @@ cuántos paquetes recibió y cuáles le faltan; si falta alguno **no calcula el 
 lanza `BaselineIncompleteError` (§7.2) en vez de resolver como si hubiera ido bien. Contra un Engine
 que no lo informe, `complete` vale `null` y el SDK no lanza: no se puede distinguir «completo» de «no lo dijo».
 
-⚠️ **`isValid` responde sólo «¿ha caducado?»**. Si el motor marcó ese baseline como no fiable,
-sigue diciendo `true`. Es un límite del Engine, no del SDK.
+⚠️ **`isValid` es `true` solo para un baseline que no ha caducado y que el Engine dio por válido.** Un baseline que el
+Engine marcó como inválido, o uno caducado, da `false`. El SDK no expone el estado propio del `GET`, ni un id de
+intento: el `GET` no lo lleva.
 
 ⚠️ **`lastUpdatedAt` y `expiryDays` son nulables**: el Engine
 puede no mandarlos, y «ausente» no es lo mismo que «0» ni que «''». Compruébalos antes de usarlos
@@ -1508,12 +1510,178 @@ para pintar una fecha o una cuenta atrás.
 
 Los errores de `captureBaseline()` están en la tabla de la §7.2, junto a `BaselineRequestError`.
 
+#### Baseline antes de la captura: `client.openStream`
+
+Para tener un baseline válido antes del protocolo, abre el stream de la asignación desde la pantalla de baseline, antes
+de `captureProtocol`. El Engine informa por ese stream del estado del baseline de la persona, y el `captureProtocol` del
+mismo `userProtocolId` que viene después, en el mismo cliente, escucha en esa misma conexión en vez de abrir una
+segunda. Sirve igual si el baseline se hace en la misma página justo antes del protocolo o en otro momento: lo que
+importa es que el stream esté abierto mientras se calcula el baseline.
+
+```ts runnable stream
+import { createProtocolClient, BaselineIncompleteError, type ProtocolStreamHandle } from '@neurologyca/capture'
+
+declare const ui: { goToStudy(): void; repeatBaseline(): void }   // your screens
+
+const client = createProtocolClient({ baseUrl: '/engine', taxonomy: { contextId: 'your_context_id' } })
+const userProtocolId = '9f8e7d6c-5b4a-4321-8fed-cba987654321'    // the study's enrolment
+const userId = 'user-7'                                           // its externalId
+const STATUS_MS = 5_000                                           // the cap on the first baseline.status
+const WAIT_MS = 120_000                                           // the cap on the wait: always have one
+
+let handle: ProtocolStreamHandle | null = null
+
+async function baselineScreen(): Promise<'valid' | 'repeat'> {
+  let valid = false                       // a valid baseline, whoever's attempt it was
+  let heard = false                       // a baseline.status arrived
+  const invalid = new Set<string>()       // the attempts seen invalid, lower-case
+  let wake = () => {}
+  const seen = (status: string | null, id: string | null) => {
+    if (status === 'valid') valid = true
+    else if (status === 'invalid' && id !== null) invalid.add(id.toLowerCase())
+    wake()
+  }
+  const waitUntil = async (done: () => boolean, ms: number) => {
+    const deadline = Date.now() + ms
+    while (!done() && Date.now() < deadline) {
+      await new Promise<void>((r) => {
+        const t = setTimeout(r, deadline - Date.now())
+        wake = () => { clearTimeout(t); r() }
+      })
+    }
+  }
+  // Before the baseline. A second call replaces this handle, if no capture is using it.
+  handle = client.openStream(userProtocolId, {
+    onBaselineStatus: (e) => { heard = true; seen(e.status, e.baselineAttemptId) },   // after every (re)connection
+    onBaselineComputed: (e) => seen(e.status, e.baselineAttemptId),   // maybe before captureBaseline resolves, maybe twice
+  })
+  // 1. A valid baseline already? The first baseline.status says so right after connecting.
+  await waitUntil(() => heard || valid, STATUS_MS)
+  if (valid) return 'valid'                                         // no baseline to capture
+  if (!heard) {
+    // No baseline.status in time (an Engine without these events, a proxy without /stream): ask the Engine.
+    // A failed question (a proxy that does not forward the GET, the network) is no valid baseline: capture it.
+    const stored = await client.getBaselineInfo(userId).catch(() => null)
+    if (stored !== null && stored.isValid) return 'valid'
+  }
+  // 2. Otherwise, capture it.
+  let mine: string | null = null
+  try {
+    const out = await client.captureBaseline({ userId, source: { type: 'webcam' } })
+    mine = out.baselineAttemptId?.toLowerCase() ?? null              // absent when the Engine does not send it
+  } catch (e) {
+    if (e instanceof BaselineIncompleteError) return 'repeat'        // nothing was computed
+    throw e
+  }
+  const mineInvalid = () => mine !== null && invalid.has(mine)
+  await waitUntil(() => valid || mineInvalid(), WAIT_MS)
+  if (valid) return 'valid'
+  if (mineInvalid()) return 'repeat'
+  // Nothing in time (a lost event, or an Engine without these events): ask the Engine.
+  const info = await client.getBaselineInfo(userId).catch(() => null)   // a failed question: repeat
+  return info !== null && info.isValid ? 'valid' : 'repeat'
+}
+
+// Only from the person's click, after consent: captureBaseline opens the camera.
+if (await baselineScreen() === 'valid') ui.goToStudy()   // its captureProtocol of userProtocolId reuses this stream
+else ui.repeatBaseline()
+// The person leaves without reaching the study: handle?.close()
+```
+
+Qué hace el ejemplo, y por qué:
+
+- **`client.openStream(userProtocolId, options)`** abre `GET /stream/{userProtocolId}` con el token, el transporte y la
+  reconexión del cliente, y devuelve un `ProtocolStreamHandle` (`userProtocolId`, `closed`, `close()`). Sus opciones,
+  `OpenStreamOptions` ([`SDK-OPTIONS.es.md`](SDK-OPTIONS.es.md) §1.15), son todas opcionales: `onConnected`,
+  `onBaselineStatus`, `onBaselineComputed`, `onWarning` (`stream.unavailable`, `stream.unknown-event`) y `onClose`. Una
+  excepción que lance una de ellas se traga y no corta la conexión. No ocupa el hueco de captura del par. Una opción
+  desconocida, una presente que no sea una función, o un `userProtocolId` que no sea un texto no vacío, lanza `UnknownOptionError` antes de abrir nada. Solo en
+  vivo: `createRecordingClient` no lo tiene, y `createProtocolClient({ mode: 'record' })` lanza `UnknownOptionError` (una
+  grabación no usa el stream).
+- **Los dos eventos**, leídos del nivel superior de los datos del evento (no de un `payload`):
+  - `baseline.status` → `onBaselineStatus(e)`, un `BaselineStatusEvent`: `{ status, baselineAttemptId, lastUpdatedAt, raw }`,
+    con `status` un `BaselineState` (`'valid' | 'invalid' | 'expired' | 'missing'`). Llega justo después de cada conexión,
+    y **otra vez en cada reconexión**. Con `'missing'`, `baselineAttemptId` y `lastUpdatedAt` son `null`; el id también es
+    `null` en un baseline guardado antes de que el Engine registrara los ids de intento.
+  - `baseline.computed` → `onBaselineComputed(e)`, un `BaselineComputedEvent`: `{ status, baselineAttemptId, timestamp, raw }`,
+    con `status` `'valid' | 'invalid'`: un intento terminó de calcularse. El Engine lo manda a los streams de todas las
+    asignaciones de la persona.
+  - Un `status` fuera de su lista es `null`, y también un id o una fecha que no sea un texto no vacío; `raw` lleva los
+    datos del evento tal como llegaron. Ausente no es cero.
+- **La regla de decisión.**
+  - **Primero, antes de capturar nada**: el primer `baseline.status`, justo después de conectar. `valid` → pasar al
+    estudio sin capturar un baseline. Si no llega ninguno en unos segundos, consulta `getBaselineInfo()`. Solo cuando
+    ninguno de los dos dice válido, llama a `captureBaseline()`.
+  - Después, `valid` en cualquiera de los dos eventos (`baseline.status` o `baseline.computed`, sea de quien sea el intento que
+    nombra el id) → pasar al estudio. Lo que se busca es un baseline válido, no «mi intento salió válido».
+  - `invalid` en un `baseline.computed` o un `baseline.status` con el id de **tu** intento → repetir el baseline.
+  - Nada de eso antes de tu tope → repetir, o consultar con `getBaselineInfo()`.
+- **Empareja por `baselineAttemptId`, sin distinguir mayúsculas**, nunca por orden de llegada ni por reloj.
+  `captureBaseline()` devuelve el id de tu intento en `BaselineCaptureResult.baselineAttemptId` (el del `Final`: dentro de
+  una llamada el id puede cambiar), y `BaselineIncompleteError.baselineAttemptId` también lo lleva; los dos están ausentes
+  (la clave no está) cuando el Engine no lo manda. Las fechas llegan en formatos distintos y de relojes distintos: no
+  compares `lastUpdatedAt` con la hora a la que empezaste, ni dos fechas entre sí como texto.
+- **`baseline.computed` puede llegar antes de que resuelva `captureBaseline()`**: guarda lo que llegue y emparéjalo al
+  resolver, como hace el ejemplo con su conjunto de ids. También puede **llegar dos veces** para el mismo intento, y
+  **puede perderse**: uno publicado mientras el stream reconecta no se vuelve a mandar. Lo cubre el `baseline.status` de
+  la reconexión, con el id.
+- **`baseline.status` describe el baseline guardado, no el último intento.** Un intento sin cara no guarda nada (sigue
+  `missing`, o lo que hubiera), y un intento `invalid` sobre un baseline válido vigente deja `valid` con el id antiguo.
+  Sin el id de tu intento, un `baseline.status` no es su resultado; con él, sí. El Engine lee un baseline guardado como
+  inválido como `invalid` aunque ya haya caducado, y cualquier otro no caducado como `valid`.
+- **Un tope de espera, siempre.** Hay caminos por los que no llega ningún `baseline.computed` (una sesión sin frames,
+  un intento abandonado, un fallo dentro del Engine), y contra un Engine sin estos eventos `openStream` conecta y nunca
+  llega un `baseline.status`: espera con un plazo, y recurre a `getBaselineInfo()`. Estos eventos solo existen donde el
+  Engine los ha desplegado (hoy, su entorno de desarrollo).
+- **Un token de captura puede hacer el baseline de su participante**: el `userId` de `captureBaseline` debe ser el
+  `externalId` de la asignación para la que se emitió el token, o el Engine responde 403 (`CAPTURE_TOKEN_SCOPE`). El
+  Engine limita `/users/{userId}/baseline` por captura (su `captureId`) y minuto (20 `POST` y 10 `GET`): renovar el token de la misma captura no da cupo nuevo; al superarlos el SDK
+  espera solo, con `transport.rate-limited` (§7.4). No llames a `getBaselineInfo()` más de una vez cada 6 s. Un proxy
+  propio debe reenviar también `GET /users/{userId}/baseline`, no solo el `POST`: `getBaselineInfo()` es ese `GET`, y
+  rechaza (un `HttpError`) cuando falta la ruta, como ante un 403, un 5xx o un fallo de red; solo resuelve `null` cuando
+  el Engine dice que no hay baseline. El ejemplo lee un rechazo como «no válido».
+- **El token vigente en cada reconexión.** El stream reconecta mientras está abierto, y el Engine lo cierra cuando
+  caduca su token. Detrás del proxy de `capture-server` el proxy pone el token vigente en cada petición; con `getToken`,
+  devuelve su `expiresAt` para que el transporte lo renueve.
+
+Cuánto vive un handle:
+
+- **Un handle sirve para una captura.** El `captureProtocol` del mismo `userProtocolId` en el mismo cliente escucha en
+  su conexión, también una captura que aún estaba arrancando cuando llamaste a `openStream` (antes de abrir su stream).
+  El handle y la conexión se cierran cuando termina esa captura, sea cual sea su final (`stop()`, una cancelación, una
+  invalidación, un fallo de arranque cuando ya escuchaba): `onClose('capture-ended')`, antes del `onReport` de la
+  captura. Un fallo de arranque antes de que escuche no toca el handle, y el reintento usa el mismo stream. Un `stop()`
+  que rechaza con `PlanIncompleteError` no termina nada: el handle sigue abierto. Dos capturas de la misma asignación y
+  distinta mecánica lo comparten hasta que termina la segunda.
+- **Un handle que no llega a una captura se cierra con `close()`** (`onClose('closed')`): cuando la persona sale de la
+  pantalla de baseline sin seguir, por ejemplo. Un `close()` mientras lo usa una captura para el handle en el acto (no
+  más callbacks), y la conexión sigue hasta que termina esa captura. `close()` es idempotente y `closed` dice si está
+  cerrado. `onClose` se llama una sola vez y de forma síncrona, y una excepción suya se traga. `StreamCloseReason`
+  (`'closed' | 'capture-ended' | 'replaced'`) puede ganar motivos: deja una rama por defecto.
+- **Otro `openStream` del mismo `userProtocolId`** sustituye a un handle que no usa ninguna captura
+  (`onClose('replaced')` en el viejo, antes de devolver el nuevo). Mientras una captura de esa asignación usa el stream que
+  este cliente tiene de ella (el de su handle, el suyo propio, o la conexión de un handle cerrado que sigue viva para su
+  captura), lanza `StreamInUseError` (`E_STREAM_IN_USE`) hasta que termine esa captura: `openStream` nunca abre una
+  segunda conexión a una asignación que ya tiene una en este cliente. No lo reabras desde `onClose('replaced')`: un
+  `openStream` del mismo `userProtocolId` llamado desde ahí lanza `StreamInUseError`, porque el `openStream` que
+  sustituyó al handle ya está abriendo el nuevo.
+- **Un registro por cliente**: el `openStream` de un cliente nunca lo reutiliza la captura de otro, y un
+  `captureProtocol` sin un handle abierto de su asignación abre su propio stream, como antes.
+- **Durante el estudio**, `baseline.status` y `baseline.computed` solo llegan al handle: la captura ni los entrega ni
+  avisa de ellos.
+- **Límites conocidos.** Una conexión que muere sin cerrarse no se detecta: una captura enganchada a ella espera la
+  interpretación durante todo `analyzeTimeoutMs` en vez de 120 s, y luego la lee con el mismo `/analyze`. Un 401 o un
+  403 del stream se reintenta como cualquier cierre (§3.5). El SDK no expone el `status` del `GET`, que tampoco lleva el
+  id del intento: su `isValid` ya exige `valid` (arriba). Una captura que se engancha a un handle cuyo stream conectó y
+  luego no deja de fallar recibe el texto de `stream.unavailable` pensado para un stream que nunca se abrió (que no pudo
+  abrir `/stream/{userProtocolId}`, que revises el proxy): el stream sí se abrió, y después cayó.
+
 ### 3.4 · Opciones del cliente
 
 Todas las opciones de `createProtocolClient` y de `captureProtocol`, con sus valores por defecto, están en
 [`SDK-OPTIONS.es.md`](SDK-OPTIONS.es.md). Aquí, las que cambian el comportamiento de una captura de forma que no se ve en la
 tabla: qué media se mostró, capturar sin interpretación, capturar desde un fichero, la pestaña estrangulada, qué pasa
-después de un fallo, las capturas largas y cuánto se transcribió.
+después de un fallo, las capturas largas, cuánto se transcribió, un token de captura en el navegador y recargar la página.
 
 #### Decir qué media se mostró
 
@@ -1535,9 +1703,11 @@ El SDK lo manda como `mediaId` en **todos** los paquetes de ese step, y el Engin
   step de lectura sin medias propios y pertenece al de respuesta, se declara en `answer.start()`.
 - **Sólo se aceptan pids de ese step**: los de `media[].pid` o, en un step cíclico, los de
   `phases[].mediaPid`. Cualquier otro lanza `MediaUnknownError` (§7.2) **antes** de tocar nada, y el
-  step sigue abierto a un `start()` correcto. Lo comprueba el SDK porque nadie más lo haría: el Engine
-  sólo mira que el pid exista, nunca que sea de ese step, y se queda con el **primero** que recibe — un pid
-  equivocado etiquetaría el análisis con una pregunta que nadie hizo, para siempre y con 202.
+  step sigue abierto a un `start()` correcto. Lo comprueba el SDK antes de enviar porque el Engine puede no hacerlo:
+  según el Engine, un pid que no es de ese step o se acepta con un 202 — y el Engine se queda con el **primero** que
+  recibe, así que un pid equivocado etiquetaría el análisis con una pregunta que nadie hizo, para siempre — o se
+  rechaza con un 400 `KPN-EMO-MEDIA-MISMATCH`, que el SDK da como `MediaUnknownError` y que invalida la captura.
+  Sólo la comprobación antes de enviar deja vivos el step y la captura.
 - **Se declara una vez, en `start()` o `run()`.** `end()` no lo acepta: dos sitios permitirían decir
   una cosa al abrir y otra al cerrar, y el Engine se quedaría con la primera.
 - **Sin declarar**, con más de un media y sin fases, sale el aviso `step.media-undeclared` (§7.4) con
@@ -1754,11 +1924,70 @@ cuando ese siguiente es un step que no transcribe** (`transcribeSteps` lo excluy
 el `stepOrder` de un step en el que nadie debía hablar. Para reatribuirlo usa el `startMs`/`endMs` de
 cada elemento contra `SessionReport.steps`, nunca `stepOrder`.
 
+#### Un token de captura en el navegador
+
+El camino habitual no lleva token en el navegador (§2.1). Si tu backend emite en su lugar un token de captura
+(`POST /token/capture`, con la API key), que solo sirve para esa captura, y se lo da a la página por `getToken`, la
+captura necesita lo que el token de developer no:
+
+- **El `captureId` del token, en `captureProtocol({ captureId })`.** Sin él el SDK acuña otro, y el Engine rechaza
+  todos los paquetes.
+- **Un token nuevo, con un `captureId` nuevo, en cada carga de la página** (abajo, «Recargar la página»).
+- **Sin `query`**: el Engine no acepta `PATCH /query` con un token de captura.
+- **La guarda de cadencia falla cerrada.** En un protocolo con cadencia entre posiciones, a partir de la segunda
+  posición, `captureProtocol` rechaza con `E_CADENCE_UNKNOWN` (§7.2): con ese token la guarda no puede comprobarla.
+  Comprueba la cadencia desde tu backend antes de entregar el token; `dangerouslyIgnoreCadence` se salta la guarda, bajo
+  tu responsabilidad.
+- **Dura 30 minutos**, y después el Engine corta su stream: tu `getToken` tiene que devolver uno nuevo cuando se le pida
+  (el SDK vuelve a pedirlo tras un 401), y el SDK reconecta el stream.
+- **Con `scope: participant`** el token no puede leer resultados: captura con `results: 'skip'` (§3.7);
+  `retrieveResults` responde 403 con él. El stream le sigue abierto: una interpretación pedida en otro sitio (por tu
+  backend, por ejemplo) llega igualmente a la página como `constellation.complete` por el stream.
+
+#### Recargar la página
+
+Recargar a mitad de una captura es **empezar una captura nueva**: un `captureId` nuevo (y, con un token de captura, un
+token nuevo), desde el step 1. Su primer paquete cierra el intento que quedó abierto, como un reinicio del cliente.
+Reutilizar el mismo `captureId` mientras esa sesión sigue viva no falla, y ese es el problema: un step ya enviado se
+queda con trozos de los dos intentos, sin ningún error, y `stop()` acaba en `timeout` porque la sesión no es nueva.
+Continuar a mitad no se ofrece todavía. Si el intento anterior ya estaba en `processing` (tras un Final), lo que pasa
+depende del `captureId`:
+- **Un `captureId` nuevo (la recarga normal):** la captura no espera. `onWarning` da `session.restarted-over-open`, el
+  intento anterior se cierra al llegar el primer paquete, y la captura nueva sigue desde el step 1.
+- **El mismo `captureId`:** `captureProtocol` sigue rechazando con `SessionDirtyError` (`E_SESSION_DIRTY`), ahora con un
+  mensaje que lo dice: mintea un `captureId` nuevo. Sin él, el rechazo dura hasta 300 s después de su último paquete; no
+  hay salida desde el navegador: tu backend lo cierra con el `/cancel` del Engine y la API key. `/cancel` no protege un
+  intento completo: cierra el intento abierto aunque esté completo y calculándose (el caso de abajo). Pásale
+  `?captureId=` con el `captureId` que reutilizaste, para que no cierre nada si otra captura ocupa la posición.
+- **El intento anterior no tiene `captureId`** (lo dejó un cliente que no lo mandaba): `captureProtocol` rechaza con
+  `SessionDirtyError`, como antes, hasta 300 s después de su último paquete. Reiniciar encima mezclaría las dos capturas
+  en una sesión.
+- **El intento anterior ya estaba completo y se está calculando:** el Engine lo protege y la captura nueva termina con
+  `E_CONFLICT` y `reason: 'ATTEMPT_COMPLETE'` (la tabla de §7.3). Llega con el primer paquete de la captura nueva, no al
+  arrancar: a los pocos segundos del step 1, o al cerrarlo si el step es corto (con `stepOrder: 'any'`, al abrir el step
+  siguiente). Para entonces la persona ya se está capturando. Enseña a la persona que ya estaba terminado, lee sus
+  resultados cuando acabe y no reintentes la captura.
+- **El intento anterior es una grabación que se está procesando** (modo grabación): la página no puede distinguirla antes
+  de un intento en vivo. Sale el aviso y se abre la cámara, y después `captureProtocol` rechaza con
+  `ProtocolConflictError` `reason: 'POSITION_RESERVED'` (§7.3), tras soltar la cámara. Espera a que la grabación se haya
+  procesado: `discardPending: true` es para una grabación que espera o se está enviando, no para una que se procesa.
+
+Siempre que una captura arranca con un intento abierto en la posición (en `sending`, lleve el `captureId` que lleve, o
+el de otra captura en `processing`), todo `/cancel` que manda el SDK (un `abort()`, una cámara perdida, un envío
+fallido) lleva `?captureId=` con el id de esta captura, así que nunca cierra el intento anterior, aunque ya esté
+completo y calculándose. Solo una captura que arranca sin intento abierto manda su `/cancel` sin él.
+`createEngineProxy` reenvía esa query; un proxy propio también tiene que reenviarla en `/cancel`, o ese cancel cierra
+el intento anterior, completo o no.
+
+Un límite conocido: contra un Engine que todavía no protege ese intento, una recarga en ese rato lo cierra como
+reiniciado, y esa captura se pierde entera. Con `stepOrder: 'any'`, además §3.7 (el Final retenido, y reiniciar desde el step 1).
+
 ### 3.5 · El flujo de eventos (`/stream`)
 
 El SDK abre `GET /stream/{userProtocolId}` por la sesión y lo reabre tras cada cierre, con esperas de 0,5 s a 10 s; si
 no llega a conectar en tres intentos, avisa `stream.unavailable` y la captura
-sigue (la reconciliación por HTTP no se pierde). Dos cosas que son tuyas:
+sigue (la reconciliación por HTTP no se pierde). Para abrirlo antes de la captura, desde la pantalla de baseline, y que
+la captura lo reutilice: `client.openStream` (§3.3, «Baseline antes de la captura»). Dos cosas que son tuyas:
 - **Ciérralo al cerrar la sesión de la persona.** Un `/stream` no tiene tiempo total y el `authorize` del proxy se
   evalúa una sola vez, al abrirlo: un flujo abierto sobrevive al cierre de sesión y a la revocación del acceso. Cierra
   la captura (`session.abort()` o `stop()`) cuando la persona sale, y **limita los flujos por usuario** en tu servidor:
@@ -2356,6 +2585,108 @@ respuesta). Un dispositivo sin adaptador WebGPU puede hacer la captura y no reco
 token `Version/` dice la versión real. Por eso el informe lleva, junto a `userAgent`, `uaVersionToken` (`Version/…`, o
 `CriOS/…`, `FxiOS/…` y `EdgiOS/…` en Chrome, Firefox y Edge para iOS). Si agrupas por versión al analizar los informes, lee ése. El SDK no decide nada por el
 user-agent.
+
+### 3.7 · Experimental
+
+**Experimental.** Las opciones de esta sección no están congeladas y pueden cambiar; pruébalas contra tu Engine antes de
+capturar a personas reales. Ninguna cambia nada si no la pasas: sin ellas, la captura es la de §3.1 a §3.6. Sus filas
+están en [`SDK-OPTIONS.es.md`](SDK-OPTIONS.es.md) §3 y §7.
+
+#### `results: 'skip'`: cerrar una captura sin leer sus resultados
+
+Para una página que usa la persona capturada, que no debe leer sus propias mediciones. Su token puede cerrar la
+captura pero no leer resultados: un token de captura emitido con `scope: participant` (con él, `/results` responde 403,
+y también `client.retrieveResults`), o tu proxy con `participant: true` (abajo). Con
+`captureProtocol({ results: 'skip', triggerAnalysis: false })` la captura termina en `complete` en cuanto el Engine da
+la sesión por `completed`, sin leer `/results`: `stop()` devuelve `hcis`, `hcisByStep` y `frameCount` a `null`, y no
+hay `onResult`. Los resultados los lee después tu backend (`admin.getResults`). `'skip'` exige
+`triggerAnalysis: false`: cualquier otro valor lanza `UnknownOptionError` antes de tocar nada.
+
+⚠️ **`complete` necesita una sesión creada después de que empezara la captura.** Una página recargada con el mismo
+`captureId` reutiliza la sesión que ya existía, nunca se ve como nueva, y la captura acaba en `timeout` aunque esté
+entera. Pasa un `captureId` nuevo en cada carga de la página (§3.4, «Recargar la página»).
+
+**El 403 reconocido.** Con `results: 'fetch'` (el defecto) y un token que no puede leer resultados, `/results`
+responde 403. Cuando el SDK lo reconoce —el `CAPTURE_TOKEN_SCOPE` del Engine, que también da a un token de captura
+normal fuera de su ámbito (otra mecánica u otra captura), o el `E_ROUTE_CLOSED` de tu proxy— corta al momento con
+`E_RESULTS_FORBIDDEN` (`recoverable: false`, sin reintentos; §7.1). En `/analyze*`, el mismo 403 da el aviso
+`analysis.out-of-token-scope`. Cualquier otro 403 se lee como antes.
+
+**El proxy para el participante: `participant`.** `createEngineProxy({ participant: true })` cierra `results`,
+`analyze` y `analyze-stream` con un 403 `E_ROUTE_CLOSED` y no deja que ningún paquete pida la interpretación; el
+detalle está en el README de `capture-server`. No toca el stream: si tu backend pide una
+interpretación de esa sesión, su `constellation.complete` llega igualmente a la página por el stream.
+
+#### `stepOrder: 'any'`: los steps en el orden en que los presentas
+
+⚠️ **Todavía no recomendado.** Hasta que el Engine despliegue su arreglo, una sesión cuyos steps no corrieron en el
+orden del plan se queda sin las HCIs de sesión, y un protocolo interpretado recibe una interpretación peor. Con
+`'strict'` (el defecto) no cambia nada.
+
+Con `captureProtocol({ stepOrder: 'any' })` abres cualquier step del plan por su `order`, una vez cada uno; un step
+fuera del plan, o uno que ya corrió, lanza `StepSequenceError` como siempre. El `mediaPid` que declaras se comprueba
+contra el step que abres (`E_MEDIA_UNKNOWN`). El SDK te da `PlanStep.pid` y `order`; la clave de tus bloques a los
+steps del guion es **tuya**, el SDK no puede adivinarla. Cada paquete de un step lleva su `PlanStep.pid` como `stepPid`.
+
+**Steps opcionales.** `stop()` admite steps que no corrieron si todos son `optional: true` en el plan; uno
+obligatorio sigue lanzando `PlanIncompleteError`, y también un step que quedó abierto. Terminar sin los opcionales
+exige un Engine que acepte la cuenta declarada (hoy solo su entorno de desarrollo): sin ello, `stop()` acaba en
+`timeout` sin ninguna otra señal.
+
+**El Final se retiene.** `end()` (y `run()`) manda los paquetes parciales del step y **retiene su Final**, porque
+solo la llamada siguiente dice si era el último. Sale con el siguiente `start()` o `run()`, como un Final normal, o con
+`stop()`, que cierra la mecánica con él; `step-complete` llega cuando se acepta, no cuando se retiene. Así que:
+
+- **`end()` ya no significa «el step entró».** Un fallo del Final retenido sale en la llamada que lo manda, el
+  siguiente `start()` o `stop()`, con el `stepOrder` del step retenido, no del que se abre: un error de uso se lanza
+  desde esa llamada (`MediaUnknownError`, `StepSequenceError`); un fallo de envío llega por `onError` con el estado
+  `invalidated`, y la llamada falla con `SessionInvalidError` (o `stop()` acaba como cualquier sesión inválida).
+  Un step de menos de 5 s solo tiene su Final: se manda entero después.
+- **Llama a `stop()` en cuanto acabe el último `end()`.** Más de 300 s después, el Final de cierre llega cuando el
+  Engine ya dio la sesión por perdida: un 409.
+- **Cerrar la pestaña entre el último `end()` y `stop()` pierde la captura entera**: el Final de cierre no sale nunca,
+  y nada lo rescata en `pagehide`. Es un límite de este modo.
+- **Una cámara perdida con un Final retenido y ningún step abierto** no hace nada al momento: `stop()` cierra normal
+  con el Final retenido, y el siguiente `start()` lo descarta, emite `E_CAPTURE_LOST` con el `stepOrder` del step que
+  se negó a abrir, y falla con `SessionInvalidError`.
+- **Recargar con un Final retenido**: el step retenido se queda sin su Final en el Engine. Solo se arregla si vuelves a
+  presentar ese step; si alguien reanuda a mitad, la sesión no cierra nunca y muere por inactividad.
+- **Reiniciar exige que el primer step presentado sea el step 1.** Un `captureId` nuevo sobre una sesión todavía viva
+  cuyo primer step presentado no es el step 1 es un 409 con `restartRequired: true`, como antes, y además el intento
+  viejo queda vivo 300 s más.
+
+```ts runnable
+import { createProtocolClient, type PlanStep } from '@neurologyca/capture'
+
+const client = createProtocolClient({
+  baseUrl: '/engine',
+  taxonomy: { contextId: 'your_context_id' },
+  onError: (e) => console.error(e.code, e.stepOrder, e.message),
+})
+
+// Your own key from your blocks to the script's steps: here, each block names the pid of its step.
+type Block = { stepPid: string; durationMs: number }
+const stepOf = (steps: readonly PlanStep[], b: Block): PlanStep | undefined => steps.find((s) => s.pid === b.stepPid)
+
+// Only from the person's click, after consent (PRIVACY §8): this call opens the camera.
+async function captureInYourOrder(userProtocolId: string, protocolMechanicId: string, blocks: readonly Block[]) {
+  const session = await client.captureProtocol({
+    userProtocolId, protocolMechanicId, source: { type: 'webcam' },
+    captureId: crypto.randomUUID(),   // a new one on every page load
+    stepOrder: 'any',                 // experimental, not recommended yet
+    results: 'skip',                  // experimental: needs triggerAnalysis: false
+    triggerAnalysis: false,
+  })
+  for (const b of blocks) {
+    const step = stepOf(session.plan.steps, b)
+    if (!step) throw new Error(`no step with pid ${b.stepPid} in this plan`)
+    await session.step(step.order).run({ durationMs: b.durationMs })   // its Final is held until the next step or stop()
+  }
+  return session.stop()               // at once: it sends the held Final and closes the mechanic
+}
+```
+
+El bloque de arriba solo construye el cliente: `captureInYourOrder` es lo que llamas desde el botón.
 
 ## 4 · Grabación con subida
 
@@ -3162,6 +3493,7 @@ mismo motivo con el resto de los datos, tipado — ver su fila más abajo).
 | `E_PROCESSING` | El Engine reportó un error de procesado por el SSE | La sesión se invalida. Los resultados parciales se emiten igualmente si algún intento llegó a completar |
 | `E_RESULTS_TIMEOUT` | Pasó `outcomeDeadlineMs` (por defecto 240 s) desde el último `Final` sin que apareciera un intento completado. **No es una pérdida**: el Engine aceptó la captura y la sigue procesando, y en capturas largas es lo normal (ver «Capturas largas» en §3.4). Una captura dada por perdida puede llegar entera horas después | **No recaptures**: gastarías otra posición y la medición ya está en el Engine. Recupérala más tarde con `client.retrieveResults(userProtocolId, protocolMechanicId)` —o `admin.getResults` desde tu backend—, así que **guarda esos dos ids fuera de la pestaña**: sin ellos, cerrarla sí pierde la medición. Para capturas largas, sube `outcomeDeadlineMs` |
 | `E_RESULTS_EMPTY` | El intento completó y `/results` siguió vacío | Sí es un fallo real. Guarda el par y repórtalo |
+| `E_RESULTS_FORBIDDEN` | `GET /results` contestó un 403 que el SDK reconoce: el `CAPTURE_TOKEN_SCOPE` del Engine (este token no puede leer resultados, o es un token de captura fuera de su ámbito) o el `E_ROUTE_CLOSED` de tu proxy. `recoverable: false` y **no se reintenta**: ninguna lectura nueva arregla un token que no puede leer. Cualquier otro 403 (el `E_FORBIDDEN` de tu proxy, un cuerpo desconocido) sigue siendo una lectura fallida, que se relee hasta el plazo (`E_HTTP`). La sesión sigue como sin resultados: con `triggerAnalysis: false` acaba `timeout`; si no, sigue esperando la interpretación y acaba `timeout` | La captura llegó al Engine. Pasa `captureProtocol({ results: 'skip' })` con este token y lee los resultados desde tu backend (`admin.getResults`) |
 | `E_INTERPRETATION_TIMEOUT` | Hubo HCIs pero no interpretación: el aviso del Engine no llegó (o el stream calló, con `interpretation: 'stream'`) y `/analyze` no la dio | Enseña los HCIs. Reintenta `/analyze` desde tu backend más tarde |
 | `E_ANALYSIS_IN_PROGRESS` | Hubo HCIs y el Engine seguía generando la interpretación (`202 ANALYSIS_IN_PROGRESS`) cuando se agotó `analyzeTimeoutMs`. `recoverable: true`: **no es una pérdida** | Enseña los HCIs y lee la interpretación más tarde con `client.analyze()` (mira `inProgress`) o desde tu backend con `admin.analyze()` |
 | `E_HTTP` | `GET /results` falló repetidamente por transporte | Casi siempre el proxy o la red. Revisa la §3.3 |
@@ -3196,7 +3528,7 @@ que de verdad las une, síncronas o no: llegan **directamente a quien llama**, n
 | Clase | `code` | Cuándo |
 |---|---|---|
 | `TaxonomyInvalidError` | `E_TAXONOMY_INVALID` | Hay `situationId` sin `hciId`. Se comprueba **antes** de abrir la cámara. Una errata en un id no se detecta aquí: llega después de la captura, como `E_TAXONOMY_REJECTED` (§7.1) |
-| `SessionDirtyError` | `E_SESSION_DIRTY` | El par tiene una sesión sin cerrar, o ya hay una captura en vuelo en esta página. **No se puede saltar con ninguna opción** |
+| `SessionDirtyError` | `E_SESSION_DIRTY` | El par tiene una sesión sin cerrar, o ya hay una captura en vuelo en esta página. **Ninguna opción se salta la comprobación**; sobre un intento en `processing`, lo que lo evita es un `captureId` nuevo en cada carga de la página (§3.4, «Recargar la página») |
 | `CadenceError` | `E_CADENCE_BLOCKED` / `E_CADENCE_UNKNOWN` | La posición no toca todavía. Trae `availableAt` como campo para pintar la cuenta atrás. Se salta —bajo tu responsabilidad— con `dangerouslyIgnoreCadence` |
 | `PlanIncompleteError` | `E_PLAN_INCOMPLETE` | Se pidió cerrar con steps sin capturar |
 | `StepSequenceError` | `E_STEP_SEQUENCE` | Un step fuera de orden |
@@ -3214,10 +3546,11 @@ que de verdad las une, síncronas o no: llegan **directamente a quien llama**, n
 | `CaptureIdInUseError` | `E_CAPTURE_ID_IN_USE` | Modo grabación: pasaste un `captureId` que ya tiene una grabación (o trozos de una) guardada en este navegador, subida o no. Se niega **antes** de pedir la cámara (ni permiso, ni vista previa, ni petición de girar el móvil) y de reservar nada, y sin tocar lo guardado, porque grabar encima mezclaría las dos. Usa un `captureId` nuevo. Si `listPendingRecordings()` devuelve esa captura, súbela o llama a su `release()` para descartar la copia local (`abandonUpload` no toca nada local). Los trozos sueltos sin grabación caducan a las 72 horas |
 | `AnalysisFailedError` | `E_ANALYSIS_FAILED` | `client.analyze()` recibió un análisis fallido. Lleva `raw` con la respuesta entera |
 | `BaselineRequestError` | `E_BASELINE_REQUEST` | Lanzada por `client.captureBaseline()`, nunca por `captureProtocol`. **Antes** de abrir la cámara: un `durationMs` fuera de `[1 000, 60 000]` o que no es un entero, o un `userId` vacío. **Durante** la subida, el servidor la rechaza por motivos que no son todos iguales — algunos fallan a la primera porque son deterministas (un `userId` que no existe en este tenant, casi siempre un id interno donde iba el `external_id`, el mismo valor que se manda como `user` en `POST /user-protocols`; frames vacíos o un `kpnfile` malformado; el catálogo sin protocolo de baseline configurado), otros sólo tras agotar sus reintentos (un 5xx o un fallo de red transitorio). Una **segunda** `client.captureBaseline()` para el **mismo `userId`** mientras la primera sigue en vuelo en esta página también lanza esto: el servidor resuelve la captura de baseline abierta por `app_user` a secas, así que dos a la vez se mezclan en una sola sesión |
-| `BaselineIncompleteError` | `E_BASELINE_INCOMPLETE` | **Todas las peticiones salieron bien y aun así no hay baseline.** El Engine sólo lo calcula si recibió la secuencia de paquetes entera; si falta alguno responde `202` igual y no calcula nada. El `Final` informa de ello y esto se lanza en vez de resolver como si hubiera ido bien. `missingOrders` lleva los `order` que no llegaron, o `null` cuando el que detecta el hueco es el propio SDK —compara los paquetes que mandó contra los que el Engine dice esperar, que es un caso que el Engine **no puede** ver porque deduce el total del `order` más alto recibido—. **No hay reintento posible:** los frames ya no están en memoria, hay que repetir la captura entera |
+| `BaselineIncompleteError` | `E_BASELINE_INCOMPLETE` | **Todas las peticiones salieron bien y aun así no hay baseline.** El Engine sólo lo calcula si recibió la secuencia de paquetes entera; si falta alguno responde `202` igual y no calcula nada. El `Final` informa de ello y esto se lanza en vez de resolver como si hubiera ido bien. `missingOrders` lleva los `order` que no llegaron, o `null` cuando el que detecta el hueco es el propio SDK —compara los paquetes que mandó contra los que el Engine dice esperar, que es un caso que el Engine **no puede** ver porque deduce el total del `order` más alto recibido—. **No hay reintento posible:** los frames ya no están en memoria, hay que repetir la captura entera. `baselineAttemptId` lleva el id del intento, ausente cuando el Engine no lo mandó |
+| `StreamInUseError` | `E_STREAM_IN_USE` | Lo lanza `client.openStream()`, de forma síncrona, mientras una captura de ese `userProtocolId` usa el stream que este cliente tiene de ella: un handle con una captura escuchando en él, una captura con su propio stream, o la conexión de un handle cerrado que sigue viva para su captura. Vuelve a llamarlo cuando termine esa captura (§3.3, «Baseline antes de la captura») |
 
 ⚠️ **`AnalysisFailedError` no es la única excepción de `client.analyze()` — hay otras
-DOS, y ninguna de las dos extiende `ProtocolUsageError`** (a diferencia de las veinte de arriba):
+DOS, y ninguna de las dos extiende `ProtocolUsageError`** (a diferencia de las veintiuna de arriba):
 
 | Clase | `code` | Cuándo |
 |---|---|---|
@@ -3270,6 +3603,7 @@ sus fuentes, en la fila de `E_CONFLICT` de §7.1):
 | `CAPTURE_DISCARDED` | La grabación fue descartada: no se podrá procesar (§7.6) |
 | `CAPTURE_OUT_OF_ORDER` | Ya hay una sesión posterior calculada: no reintentar (§7.6) |
 | `CAPTURE_CANCELLED` | Sólo en modo grabación: el aviso de fin de una grabación cuya reserva ya se había cancelado (o cerrado por `CAPTURE_OUT_OF_ORDER`). No reserva nada y no se reintenta; el SDK lo dice con `recording.end-notice-failed` y entrega la grabación igual (procesarla reserva de nuevo) |
+| `ATTEMPT_COMPLETE` | El intento anterior ya estaba completo y se está calculando (el Engine rechaza reiniciarlo encima). En una captura en vivo termina con `E_CONFLICT`: el paquete no se reenvía y no se cancela nada (`replayRecording` lo lanza como `ProtocolConflictError` con `reason: 'ATTEMPT_COMPLETE'`, sin traducirlo a un error propio del replay). Enseña a la persona que ya estaba terminado y lee los resultados de ese intento cuando acabe; no reintentes la captura. `conflict.raw.stepsDeclared` trae los pasos que declaró el intento |
 | `PROTOCOL_NOT_ANALYSED` | `/analyze` sobre un protocolo que no se interpreta (Measurement, `interpreted: false`): los HCIs ya llegaron, lo que no hay es interpretación. El SDK no llama a `/analyze` cuando el Engine dice `interpreted: false`, y si aun así llega (un Engine sin `interpreted`), la sesión acaba `complete`: es el final normal (§6) |
 | cualquier otro | Llega crudo, con el aviso `conflict.unknown-reason` (§7.4): mira `conflict.raw` |
 
@@ -3357,7 +3691,7 @@ const conflictWarningCodes: readonly ConflictWarning[] = CONFLICT_WARNINGS
 if (conflictWarningCodes.length === 0) throw new Error('CONFLICT_WARNINGS must not be empty')
 ```
 
-**`POSITION_RESERVED`: una grabación ocupa la posición**. Pasa cuando una grabación (`mode: 'record'` con `recording.reserve`) reservó la posición y espera a procesarse, o cuando se está enviando. Una captura **en vivo** en otro sitio no lo provoca: el Engine reutiliza esa sesión, como siempre, y el primer paquete de esta captura la cierra. `captureProtocol` rechaza con `ProtocolConflictError` `reason: 'POSITION_RESERVED'`, después de soltar la cámara; `error.conflict.holder` dice cuál (los datos del 409 van en `conflict`, de tipo `ConflictDetail`, la misma forma que en `onError`): `deferred` (`true`: una grabación; en vivo no verás otra cosa), `finished` (la grabación terminó), `receivingPackets` (ya le llegan frames), y `capturedAt` / `recordingEndedAt` cuando aplican. Un campo que el Engine no mandó es `null`, nunca `false`. **Pregunta a la persona**: descartar cierra para siempre a quien ocupa la posición. Una grabación ya no se podrá procesar (`E_CAPTURE_DISCARDED`); con `mode: 'record'`, quien ocupa puede ser también una captura en vivo, que se corta a mitad (abajo). Sólo si dice que sí, repite la captura con `discardPending: true`. El SDK nunca lo manda por su cuenta, y si ve el intento en `processing` no llega al Engine. El Engine, en sí, no protege `processing` del descarte: un intento que pase a `processing` entre esa comprobación y el `/context` (en ese hueco se abre la cámara) se descarta igual.
+**`POSITION_RESERVED`: una grabación ocupa la posición**. Pasa cuando una grabación (`mode: 'record'` con `recording.reserve`) reservó la posición y espera a procesarse, o cuando se está enviando. Una captura **en vivo** en otro sitio no lo provoca: el Engine reutiliza esa sesión, como siempre, y el primer paquete de esta captura la cierra. `captureProtocol` rechaza con `ProtocolConflictError` `reason: 'POSITION_RESERVED'`, después de soltar la cámara; `error.conflict.holder` dice cuál (los datos del 409 van en `conflict`, de tipo `ConflictDetail`, la misma forma que en `onError`): `deferred` (`true`: una grabación; en vivo no verás otra cosa), `finished` (la grabación terminó), `receivingPackets` (ya le llegan frames), y `capturedAt` / `recordingEndedAt` cuando aplican. Un campo que el Engine no mandó es `null`, nunca `false`. **Pregunta a la persona**: descartar cierra para siempre a quien ocupa la posición. Una grabación ya no se podrá procesar (`E_CAPTURE_DISCARDED`); con `mode: 'record'`, quien ocupa puede ser también una captura en vivo, que se corta a mitad (abajo). Sólo si dice que sí, repite la captura con `discardPending: true`. El SDK nunca lo manda por su cuenta. Sobre un intento que ve en `processing`, sólo llega al Engine (con la opción) cuando ese intento es de otra captura (§3.4, «Recargar la página»); con el mismo `captureId`, o sin ninguno, rechaza con `SessionDirtyError` antes de llegar.
 
 ```ts
 // …
@@ -3412,7 +3746,7 @@ aviso que no está documentado es un aviso que nadie mira. Dos cosas de cómo ll
 |---|---|
 | `position.completed` | Esa posición ya estaba completada para esta inscripción |
 | `session.unknown-state` | Hay un intento en un estado que este SDK no reconoce. **Se trata como abierto y se rechaza capturar** — si el estado es terminal de verdad, repórtalo |
-| `analysis.out-of-token-scope` | Un token de captura (`captureToken` de `capture-server`) no puede llamar a `/analyze*`. Por defecto la interpretación llega igual, por el stream del Engine; este aviso sale sólo si ese aviso no llega a tiempo y la recuperación por `/analyze` da 403 (o con `interpretation: 'stream'`, donde el último `Final` no le pidió nada al Engine: entonces no se produjo interpretación, y el aviso dice que uses `'engine'` con un token de captura). Lo mismo en una repetición con `awaitInterpretation: true` (el valor por defecto); el procesador que espera la interpretación repite con `awaitInterpretation: false` y no llama a `/analyze*`, así que en él no sale. La interpretación la pidió el último `Final` y la hace el Engine por su cuenta; léela con `client.analyze()` y tu credencial cuando el trabajo acabe `succeeded` con `interpretation: 'ready'` (§5.1, «La interpretación de una grabación procesada»). La sesión acaba `complete` con sus resultados |
+| `analysis.out-of-token-scope` | Un token de captura (`captureToken` de `capture-server`) no puede llamar a `/analyze*`. Por defecto la interpretación llega igual, por el stream del Engine; este aviso sale sólo si ese aviso no llega a tiempo y la recuperación por `/analyze` da 403 (o con `interpretation: 'stream'`, donde el último `Final` no le pidió nada al Engine: entonces no se produjo interpretación, y el aviso dice que uses `'engine'` con un token de captura). Lo mismo en una repetición con `awaitInterpretation: true` (el valor por defecto); el procesador que espera la interpretación repite con `awaitInterpretation: false` y no llama a `/analyze*`, así que en él no sale. La interpretación la pidió el último `Final` y la hace el Engine por su cuenta; léela con `client.analyze()` y tu credencial cuando el trabajo acabe `succeeded` con `interpretation: 'ready'` (§5.1, «La interpretación de una grabación procesada»). Con un token de captura la sesión acaba `complete` con sus resultados. También sale cuando tu proxy le cierra `/analyze` al token (`E_ROUTE_CLOSED`, `participant: true`), con otro mensaje: ese proxy no deja que la página pida una interpretación (ningún paquete se la pide al Engine) y cierra también `/results`, así que la sesión acaba `timeout` tras `E_RESULTS_FORBIDDEN`; el mensaje dice que captures con `triggerAnalysis: false` y `results: 'skip'` (§3.7) |
 | `interpretation.sse-timeout` | El aviso de fin de interpretación del Engine no llegó en el plazo (`analyzeTimeoutMs`, o 120 s si el stream nunca se conectó) y se leyó la guardada con `POST /analyze`. Nombra la causa: un stream que nunca conectó, uno que se cortó durante la espera (`SessionReport.streamDropsDuringWait`) —revisa que tu proxy reenvía `/stream/{userProtocolId}`— o un Engine más lento que `analyzeTimeoutMs` |
 | `analysis.in-progress` | `POST /analyze` respondió `202` con `ANALYSIS_IN_PROGRESS`: el Engine todavía está generando la interpretación de esta sesión. `stop()` espera lo que pide el Engine (30 s si no lo dice) y vuelve a preguntar, dentro de `analyzeTimeoutMs`. Sale una vez por cada `202` |
 | `analysis.regenerated` | `POST /analyze` respondió `from_cache: false`: generó una interpretación nueva porque la del `Final` no estaba guardada. Puede haberse cobrado dos veces |
@@ -3435,7 +3769,7 @@ aviso que no está documentado es un aviso que nadie mira. Dos cosas de cómo ll
 | `step.duration-below-min` | Con `stepDurations: 'warn'` (el defecto). El step duró menos que el `minTimeSeconds` del Engine (con 250 ms de tolerancia): un `end()` temprano, o un `run({ durationMs })` corto. El step se cerró igual; los datos de un step demasiado corto llegan al servicio de interpretación. Lleva `stepOrder`. Con `'enforce'` es el error `E_STEP_DURATION` (§7.2) |
 | `step.duration-above-max` | Al cerrar con `end()`, en los dos modos de `stepDurations`; con `run({ durationMs })`, sólo con `'warn'` (con `'enforce'`, ese `run()` rechaza con `E_STEP_DURATION` antes de abrir). El step duró más que el `maxTimeSeconds` del Engine (con 250 ms de tolerancia). Cerrar el step es tuyo: el SDK no lo cierra, sólo lo dice. `session.stepTiming()` da `remainingMs` para cerrarlo a tiempo. Lleva `stepOrder` |
 | `step.media-undeclared` | El step tiene más de un media, no es cíclico y no se declaró cuál se mostró: el Engine no sabrá contra qué pregunta midió. El mensaje lista los pids posibles. Se arregla con `step(n).start({ mediaPid })` (§3.4, «Decir qué media se mostró») |
-| `session.restarted-over-open` | El par tenía un intento todavía en `sending`. Si es una captura en vivo, el Engine reutiliza su sesión para el `/context` y la cierra con el primer paquete de esta captura: **ese intento se pierde**. El contexto de la posición sí se conserva: el Engine lo arrastra a la sesión nueva. Si es una **grabación** con la reserva vigente (una reserva, o una grabación enviándose), el Engine la protege: el `/context` contesta `POSITION_RESERVED` y no cierra nada, salvo que la persona confirme y repitas con `discardPending: true` (§7.3). Un intento ya caducado, sea grabación o no, lo cierra el Engine en el `/context`. |
+| `session.restarted-over-open` | El par tenía un intento todavía en `sending`. Si es una captura en vivo, el Engine reutiliza su sesión para el `/context` y la cierra con el primer paquete de esta captura: **ese intento se pierde**. El contexto de la posición sí se conserva: el Engine lo arrastra a la sesión nueva. Si es una **grabación** con la reserva vigente (una reserva, o una grabación enviándose), el Engine la protege: el `/context` contesta `POSITION_RESERVED` y no cierra nada, salvo que la persona confirme y repitas con `discardPending: true` (§7.3). Un intento ya caducado, sea grabación o no, lo cierra el Engine en el `/context`. También sobre un intento en `processing` de otra captura, con su propio mensaje: un intento en vivo lo cierra el primer paquete de esta captura; uno completo que se está calculando se conserva, y esta captura termina con `E_CONFLICT` `ATTEMPT_COMPLETE`; una grabación que se está procesando da `POSITION_RESERVED` en el `/context` (§3.4, «Recargar la página»). Sobre cualquier intento abierto, en `sending` o el de otra captura en `processing`, todo `/cancel` de esta captura lleva su `captureId` y no cierra el intento anterior (la misma sección). |
 | `abort.too-late` | Se pidió abortar cuando el último `Final` ya se había aceptado: la sesión se completa en el servidor y la interpretación ya está facturada — salvo que la captura se hiciera con `triggerAnalysis: false`, y entonces el mensaje lo dice: no se llama al servicio de interpretación. **No se cancela la posición**, porque no hay nada abierto que cancelar |
 | `abort.final-in-flight` | Se pidió abortar con el último `Final` todavía en la red. **No se cancela**, a propósito: el `fetch` del SDK se abortó, así que nadie puede decir si el servidor llegó a aceptarlo, y cancelar una captura que sí llegó la destruiría — con el análisis ya facturado, salvo que se capturara con `triggerAnalysis: false`. Si no llegó, la posición queda bloqueada hasta el barrido del Engine |
 
@@ -3467,7 +3801,7 @@ aviso que no está documentado es un aviso que nadie mira. Dos cosas de cómo ll
 
 | `code` | Qué te está diciendo |
 |---|---|
-| `hci.warning` | El Engine avisó sobre un HCI concreto (viene en `hci`) |
+| `hci.warning` | El Engine avisó sobre un HCI concreto (viene en `hci`) (obsoleto: el Engine dejó de mandarlo en su entorno de desarrollo; se sigue entregando mientras llegue) |
 | `hci.coverage` | Cobertura de HCIs por debajo de lo esperado |
 | `quality.warning` | **La señal de degradación temprana** por la que existe el stream: el Engine dice que la calidad de lo que le llega no da |
 | `kpi.aggregate_only` | Sólo hay agregados; no llegaron los resultados en bruto |
@@ -3615,8 +3949,10 @@ pestaña —y el vídeo con ella— en cada sesión.
 página, o el propio `start()` de kodec), la carga en curso se registraba como una muerte, y el aparato quedaba
 `'ladder-exhausted'` en ese origen para siempre. Con este SDK hasta la 0.46.0 pasaba al arrancar una captura o un
 baseline, o al llamar a `cacheStatus()`, `captureCacheStatus()` o `readTranscriptionVeto()`, mientras un `prepare()`
-seguía cargando el modelo de voz. Desde kodec 5.0.1 ya no se registra (este paquete exige kodec 5.0.2);
-pero **una marca ya registrada no se va sola**.
+seguía cargando el modelo de voz. Desde kodec 5.0.1 ya no se registra (este paquete exige kodec 5.0.2), con un límite que kodec documenta: una pestaña
+duplicada, una ventana abierta con `opener` y un iframe del mismo origen comparten la identidad de la pestaña, así que
+leer el estado de kodec en una mientras otra carga el modelo de voz aún puede registrar una marca falsa. Y **una marca
+ya registrada no se va sola**.
 
 La única salida es `forgetMemoryLimit()` de kodec, a mano como `kodec.forgetMemoryLimit()`. El SDK nunca la llama, ni
 tampoco `forgetTranscriptionVeto()`, porque no es la puerta estrecha: borra **todo** lo que kodec aprendió en este
@@ -3683,7 +4019,7 @@ respuestas de §2.7; los del procesador, §5.3.
 |---|---|---|
 | Subida del móvil | `UploadRecordingError.code` | `E_UPLOAD_NETWORK`, `E_UPLOAD_NOT_NOTIFIED`, `E_UPLOAD_AUTH`, `E_UPLOAD_REJECTED`, `E_UPLOAD_CONFLICT`, `E_UPLOAD_TOO_LARGE`, `E_UPLOAD_LOCAL_UNREADABLE`, `E_UPLOAD_PROTOCOL`, `E_UPLOAD_ABORTED` |
 | Receptor (HTTP) | `{ error: { code } }` | `E_UNAUTHORIZED`, `E_FORBIDDEN`, `E_BAD_REQUEST`, `E_UPLOAD_GONE`, `E_BUSY`, `E_NOT_FOUND`, `E_MANIFEST_INVALID`, `E_CAPTURE_ID_CONFLICT`, `E_MANIFEST_MISMATCH`, `E_TOO_LARGE`, `E_UNSUPPORTED_MEDIA_TYPE`, `E_TOO_MANY_OPEN`, `E_BODY_TOO_LARGE`, `E_ALREADY_COMPLETE`, `E_OFFSET_MISMATCH`, `E_LENGTH_REQUIRED`, `E_PART_TOO_LARGE`, `E_SIZE_MISMATCH`, `E_NOTIFY_FAILED`, `E_METHOD_NOT_ALLOWED`, `E_INTERNAL`, `E_STORAGE`, `E_UPLOAD_CONFLICT`; y, en el vídeo (`mediaHandler`), `E_BAD_SIGNATURE`, `E_NOT_FOUND`, `E_METHOD_NOT_ALLOWED`, `E_INTERNAL`, `E_STORAGE` |
-| Proxy (HTTP) | `{ error: { code } }` | `E_ROUTE_NOT_ALLOWED`, `E_METHOD_NOT_ALLOWED`, `E_FORBIDDEN`, `E_UNSUPPORTED_MEDIA_TYPE`, `E_BODY_TOO_LARGE`, `E_BAD_REQUEST`, `E_ENGINE`, `E_RATE_LIMITED`, `E_INTERNAL`; más el estado y el cuerpo del Engine tal cual |
+| Proxy (HTTP) | `{ error: { code } }` | `E_ROUTE_NOT_ALLOWED`, `E_METHOD_NOT_ALLOWED`, `E_FORBIDDEN`, `E_UNSUPPORTED_MEDIA_TYPE`, `E_BODY_TOO_LARGE`, `E_BAD_REQUEST`, `E_ENGINE`, `E_RATE_LIMITED`, `E_INTERNAL`; `E_ROUTE_CLOSED` (403, solo con `participant: true`: `results`, `analyze` y `analyze-stream` están cerradas); más el estado y el cuerpo del Engine tal cual |
 | `tokenUrl` y webhook (HTTP) | `{ error: { code } }` | `tokenUrl`: `E_UNAUTHORIZED`, `E_BODY_TOO_LARGE`, `E_BAD_REQUEST`, `E_NOT_FOUND`, `E_RATE_LIMITED`, `E_ENGINE`, `E_METHOD_NOT_ALLOWED`, `E_INTERNAL`; webhook: `E_UNAUTHORIZED`, `E_BODY_TOO_LARGE`, `E_BAD_REQUEST`, `E_METHOD_NOT_ALLOWED`, `E_INTERNAL` |
 | Adaptador de Node (`toNodeListener`) | `{ error: { code } }` | `E_BAD_REQUEST`, `E_INTERNAL`, `E_BODY_CONSUMED` (un analizador de cuerpo se lo comió antes, §2.1) |
 | Métodos del receptor | excepción | `UploadBusyError` (`reason`: `'lease'`, `'reentrant'`, `'timeout'`), `UploadStateError` (`code`), `UploadStorageError` (`E_STORAGE`), `OnCompleteTimeoutError` |
