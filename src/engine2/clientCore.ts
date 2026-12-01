@@ -43,12 +43,13 @@ export const CAPTURE_OPTIONS: Record<keyof CaptureProtocolOpts, true> = {
   userProtocolId: true, protocolMechanicId: true, source: true, taxonomy: true, onStarted: true,
   dangerouslyIgnoreCadence: true, sleepBand: true, triggerAnalysis: true, captureId: true,
   discardPending: true, mediaClock: true, gaze: true, interpretation: true, signal: true, transcribe: true,
-  results: true, stepOrder: true,
+  results: true, stepOrder: true, qualityFlags: true, onQualityFlags: true,
 }
 
 
-export const RECORDING_CAPTURE_OPTIONS: Record<Exclude<keyof CaptureProtocolOpts, 'transcribe'>, true> = (() => {
-  const { transcribe: _live, ...rest } = CAPTURE_OPTIONS
+
+export const RECORDING_CAPTURE_OPTIONS: Record<Exclude<keyof CaptureProtocolOpts, 'transcribe' | 'qualityFlags' | 'onQualityFlags'>, true> = (() => {
+  const { transcribe: _live, qualityFlags: _q, onQualityFlags: _oq, ...rest } = CAPTURE_OPTIONS
   return rest
 })()
 
@@ -64,7 +65,7 @@ export const CLIENT_OPTIONS: Record<keyof ProtocolClientConfig, true> = {
   _firstFrameTimeoutMs: true, _transport: true, startup: true, onStartupStage: true,
   mode: true, onRecording: true, recording: true, _recording: true,
   _kodecPrepare: true, _kodecCacheStatus: true, _kodecSpeechPrefetchHeldBack: true, _KodecCtor: true,
-  keepPrepared: true,
+  keepPrepared: true, qualityFlags: true,
 }
 
 
@@ -209,6 +210,14 @@ export function assertLiveOnlyOptionsInRecordMode(opts: CaptureProtocolOpts): vo
       'captureProtocol: "stepOrder" works only in a live capture for now — a recording follows the plan\'s order; ' +
       'the record mode will support it later.',
     )
+  }
+  
+  for (const key of ['qualityFlags', 'onQualityFlags'] as const) {
+    if (opts[key] !== undefined) {
+      throw new UnknownOptionError(
+        `captureProtocol: "${key}" works only in a live capture — a recording is processed later, with nobody in front of it.`,
+      )
+    }
   }
   if (opts.gaze === undefined) return
   throw new UnknownOptionError(

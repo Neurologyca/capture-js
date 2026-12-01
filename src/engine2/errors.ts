@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LicenseRef-Neurologyca-SDK-1.0 */
 import type { PrepareResult, StartupMessageKey, StartupStage } from '../startup/types'
 import type { ProtocolError, ProtocolErrorCode } from './types'
+import type { QualityFlag } from '../quality/flags'
 
 
 
@@ -121,8 +122,34 @@ export class CaptureAbortedError extends ProtocolUsageError {
   readonly code = 'E_CAPTURE_ABORTED'
   readonly messageKey = 'capture.aborted' as const
   userMessage: string | null = null
-  constructor(readonly stage: StartupStage, opts?: { cause?: unknown }) {
-    super(`the capture was aborted while starting (stage: ${stage})`, opts)
+  constructor(readonly stage: StartupStage, opts?: { cause?: unknown; midCapture?: boolean }) {
+    super(opts?.midCapture === true ? `the capture was aborted during the capture (stage: ${stage})` : `the capture was aborted while starting (stage: ${stage})`, opts)
+  }
+}
+/**
+ * The camera was lost while the capture was running: its video track ended, or its state says the picture stopped.
+ * `detectedBy` says which. Not an abort of yours: the capture ends and `classifyMediaError` gives `'camera-lost'`.
+ */
+export class CaptureLostError extends ProtocolUsageError {
+  readonly code = 'E_CAPTURE_LOST'
+  readonly detectedBy: 'track-ended' | 'track-state'
+  constructor(message: string, detail: { detectedBy: 'track-ended' | 'track-state' }) {
+    super(message)
+    this.detectedBy = detail.detectedBy
+  }
+}
+/**
+ * The capture was cut because a quality flag stayed raised for `ms` milliseconds, as asked with `stopOn`. Not a camera
+ * failure: `classifyMediaError` gives `null`.
+ */
+export class CaptureQualityError extends ProtocolUsageError {
+  readonly code = 'E_CAPTURE_QUALITY'
+  readonly flag: QualityFlag
+  readonly ms: number
+  constructor(message: string, detail: { flag: QualityFlag; ms: number }) {
+    super(message)
+    this.flag = detail.flag
+    this.ms = detail.ms
   }
 }
 /** Why `prepare()` rejected with a `PrepareError`. */

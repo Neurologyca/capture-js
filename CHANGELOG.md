@@ -7,6 +7,78 @@ break, and every breaking change is listed under **Breaking**.
 `@neurologyca/capture` is the browser half of the Neurologyca capture SDK; `@neurologyca/capture-server` is the backend
 half, with its own changelog. The integration guides ship in this package, in its docs folder.
 
+## [0.49.0-rc.0] - 2026-12-01
+
+This is a release candidate, published with the `next` tag: `latest` does not move. Install it with
+`npm install @neurologyca/capture@next` or with the exact version. It carries everything in the 0.48.0 candidate. Its
+baseline now sends the frames without a face, which assumes an Engine that accepts them; the Engine does not need
+anything new for the quality flags, which never leave the browser. `@neurologyca/capture-server` does not change; pair this version with 0.21.0 or with the 0.22.0 candidate
+(`@neurologyca/capture-server` 0.22.0-rc.0), as for the 0.48.0 candidate.
+
+### Breaking
+
+- **A `captureBaseline` with `{ type: 'stream' }` whose video track ends rejects with `CaptureLostError`
+  (`E_CAPTURE_LOST`, a `ProtocolUsageError`) and sends no Final.** Before, an ended track of a stream was taken as the end of the source: the Final was sent at once with what had
+  been captured (it was the webcam that went on to the end). This also holds for the `captureStream()` of a file: to capture a file until it ends, use
+  `{ type: 'video' }`. With a webcam, a camera lost in the middle of a baseline rejects the same way. If the track ends
+  before the first frame, the baseline fails at once with `CaptureStartError` (`stage: 'source'`, `reason: 'error'`).
+  `CaptureLostError.detectedBy` is `'track-ended'` (the track's `ended`) or `'track-state'` (its state says the
+  picture stopped).
+- **New required fields on public outputs**, which break a hand-written double or a literal typed as the result:
+  `CaptureOutcome.qualityFlags` (and `SessionReport.qualityFlags`) and, on the baseline's result,
+  `framesSentWithoutFace`, `framesReceivedWithoutFace`, `framesMalformedDropped` and `qualityFlags`.
+- **The baseline's `framesWithoutPose` and its `frames.noPose` warning change meaning**: they count the frames sent
+  with a face and without `headPose` (they were dropped), and the warning no longer says «dropped». A frame without a
+  face is counted in `framesSentWithoutFace`, not here. `captureProtocol` still drops the frames without a pose.
+- **`MediaProblem` gains `'camera-lost'`**: an exhaustive `switch` over it no longer compiles until it handles it.
+
+### Added
+
+- **Capture-quality flags** (live and baseline, on by default): `QUALITY_FLAGS`, in this order, `'no-face'`,
+  `'head-pose'`, `'off-center'`, `'face-small'`, `'low-light'`, `'no-frames'` and `'hidden'`, with the types
+  `QualityFlag`, `QualityThresholds`, `QualityFlagsOption`, `QualityFlagsEvent` and `QualitySummary`. They are
+  measured in the browser and nothing about them is sent to the Engine.
+  - **`qualityFlags`** on `createProtocolClient`, `captureProtocol` and `captureBaseline`: `false` turns them
+    off; an object tunes `thresholds`, `raiseMs` (500), `clearMs` (500) and `gapMs` (1 000). The call's value
+    overrides the client's key by key, and `thresholds` field by field. Defaults: `pitchUpDeg` 10, `pitchDownDeg`
+    20 (in kodec's head pose a positive pitch means looking down, so the allowed pitch band is −10° to +20°), `yawDeg` 35, `rollDeg` 20, `offCenterMarginRatio` 0.07, `offCenterMinInsideRatio` 0.8,
+    `faceSmallMinHeightRatio` 0.15, `lowLightMinLuma` `null`. `low-light` is off until you set
+    `thresholds.lowLightMinLuma` (0-255). A value out of range throws `UnknownOptionError` when you build the client
+    or call `captureProtocol`, and `BaselineRequestError` in `captureBaseline`, before anything is opened. An
+    unknown key throws `UnknownOptionError`.
+  - **`onQualityFlags`** on `captureProtocol` and `captureBaseline`: fires when the raised or unevaluated flags
+    change, with the step's `stepOrder` (`null` in a baseline). A flag that cannot be read (no face, no pose, no
+    light reading) is reported as not evaluated, never as lowered.
+  - **The summary**: `qualityFlags` in the baseline's result, in `CaptureOutcome` (what `stop()` returns) and in
+    `SessionReport`, `null` with `qualityFlags: false`. A flag that was never evaluated in the span is `null` in
+    it. `hidden` and `no-frames` are not evaluated in the replay.
+  - **`stopOn`** on `captureBaseline` (off by default; not accepted by `captureProtocol`): `{ [flag]: ms }` cuts
+    the baseline once that flag has stayed raised for that long. The promise rejects with `CaptureQualityError`
+    (`E_CAPTURE_QUALITY`, `flag`, `ms`) and no Final is sent. An unknown flag throws `UnknownOptionError`; a
+    duration that is not a finite number above 0, or `stopOn` with `qualityFlags: false`, throws
+    `BaselineRequestError`. `classifyMediaError` gives `null` for it: it is not a camera failure.
+- **`CaptureLostError`** and **`CaptureQualityError`**, described above. `classifyMediaError` gives
+  `'camera-lost'` for the first, and also for any error whose `code` is `'E_CAPTURE_LOST'`, such as the one that
+  reaches `onError`.
+- **The baseline's result** carries `framesSentWithoutFace` (frames sent with no face), `framesReceivedWithoutFace`
+  (what the Engine counted, `null` if it did not say) and `framesMalformedDropped` (frames not sent).
+- **`frames.malformed`** warning: frames whose landmarks and blendshapes are neither a face (478 and 52) nor no face
+  (both empty), wrong counts included, are not sent and are counted in `framesMalformedDropped`.
+- **`FrameSource.videoTrackState?()`**, optional: lets a custom source tell the baseline that its picture stopped.
+
+### Changed
+
+- **The baseline sends the frames without a face** (empty landmarks and blendshapes, `headPose: null`, no `rppg`),
+  so the Engine receives the whole window. `captureProtocol` does not change what it sends.
+- **A baseline's `SessionReport.hiddenMs` is measured** over the watched span; it is `null` before the span or
+  without a document.
+- The message of `CaptureAbortedError` for an abort in the middle of a baseline says «during the capture» instead of
+  «while starting».
+- Requires `@neurologyca/kodec` 5.1.0 (exactly `"5.1.0"`; it was 5.0.2): your package manager installs it with this
+  package. kodec 5.1.0 reports the light of the face on every frame whose previous frame had a face, so `low-light`
+  can be evaluated once you set `thresholds.lowLightMinLuma`. A reading that is not a finite number counts as no
+  reading, never as light enough.
+
 ## [0.48.0-rc.0] - 2026-11-28
 
 This is a release candidate, published with the `next` tag: `latest` does not move. Install it with

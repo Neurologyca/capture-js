@@ -1,14 +1,17 @@
 /* SPDX-License-Identifier: LicenseRef-Neurologyca-SDK-1.0 */
 import type { BackendFrame, ChannelSelection } from '../types'
+import type { FrameExtras } from '../quality/faceLuma'
+import { classifyFrameShape } from './frameShape'
 import {
-  KodecFrameSource, isKodecReloadStall, type CaptureSource, type FrameSource, type FrameSourceCallbacks,
+  KodecFrameSource, SOURCE_ENDED_AT_START, WEBCAM_ENDED_AT_START, isKodecReloadStall, readVideoTrackState, type CaptureSource, type FrameSource, type FrameSourceCallbacks,
   type KodecTuning, type ModelSelection, type SourceOpts,
 } from '../frameSource'
 import { FrameClockMeter } from '../frameClockMeter'
 import { buildSessionReport, type SessionReport } from '../sessionReport'
 import { CodecFacts } from '../codecFacts'
 import { StepBatcher, type SendOutcome } from './stepBatcher'
-import { BaselineIncompleteError, BaselineRequestError, CaptureAbortedError, CaptureStartError } from './errors'
+import { BaselineIncompleteError, BaselineRequestError, CaptureAbortedError, CaptureLostError, CaptureQualityError, CaptureStartError } from './errors'
+import { trackKind } from './trackKind'
 import { assertVideoPlaying, isStallOfEndedVideo } from './videoGuard'
 import { raceAbort } from '../startup/race'
 import {
@@ -23,6 +26,10 @@ import type { SessionKeeper } from './preparer'
 import { SessionLoan, faceContextLostWarning, isFaceReloadFailure, preparedFaceLostWarning, preparedNoticeFields, preparedNoticeWarning } from './sessionLoan'
 import type { Engine2Transport } from './transport'
 import type { ProtocolWarningEvent } from './types'
+import { resolveQualityConfig, resolveStopOn, type QualityFlagsOption, type ResolvedQualityConfig } from '../quality/config'
+import { QualityMonitor, type QualityFlagsEvent, type QualityStop, type QualitySummary, type StopOnConfig } from '../quality/monitor'
+import { watchVisibility, type VisibilityDocument, type VisibilityWatch } from '../quality/visibility'
+import type { QualityFlag } from '../quality/flags'
 
 
 
@@ -53,6 +60,9 @@ export interface BaselineCaptureResult {
    *  `framesSentWithoutFeaturesMeta` for the CLIENT's own count of the same thing, and why both
    *  exist. */
   framesReceivedWithoutFeaturesMeta: number | null
+  /** What the SERVER said it received without a face, summed over every 202. `null` when no packet reported it —
+   *  absent is not zero. See `framesSentWithoutFace` for the client's own count. */
+  framesReceivedWithoutFace: number | null
   
   
   /** Counted by THIS client, among the frames it decided to send (never null: every sent frame is
@@ -61,9 +71,13 @@ export interface BaselineCaptureResult {
    *  `featuresMeta` without depending on the server choosing to report it. If the server never
    *  reports (`framesReceivedWithoutFeaturesMeta: null`), this field is still real. */
   framesSentWithoutFeaturesMeta: number
-  
-  /** Frames not sent because they arrived without a head pose. */
+  /** Frames SENT with a face and without a head pose (the Engine stores them and does not score them). */
   framesWithoutPose: number
+  /** Frames SENT with no face: empty landmarks and blendshapes, `headPose` `null`, no `rppg`. They keep the
+   *  baseline's clock honest through a stretch where the face was lost. Also counted in `framesSent`. */
+  framesSentWithoutFace: number
+  /** Frames NOT sent because landmarks and blendshapes disagreed (one empty, the other not, or a wrong count). */
+  framesMalformedDropped: number
   
   /** Did the Engine confirm it computed the baseline? `true` when it reported the packet sequence
    *  whole; `null` when it reported nothing at all (an older Engine that does not report it).
@@ -82,6 +96,9 @@ export interface BaselineCaptureResult {
   /** The Engine's id for this baseline attempt, from the last 202 that carried one (the Final's). Absent (the key is
    *  not there) when no 202 carried it. */
   baselineAttemptId?: string
+  /** The quality flags over the watched span (from the frame after the first one with a face and a pose until the
+   *  window closes), with `steps: []`. `null` with `qualityFlags: false`. */
+  qualityFlags: QualitySummary | null
 }
 
 export interface BaselineCaptureOpts {
@@ -96,6 +113,15 @@ export interface BaselineCaptureOpts {
    *  already on its way when the abort lands is not cut short. Once the last packet is on its way, an abort is
    *  ignored and the promise settles with the Engine's answer. */
   signal?: AbortSignal
+  /** The quality flags of this baseline; overrides the client's, key by key. `false` turns them off. */
+  qualityFlags?: QualityFlagsOption
+  /** Fired when the set of raised or unevaluated quality flags changes during the watched span; `stepOrder` is
+   *  always `null`. If it throws, it is ignored. */
+  onQualityFlags?: (e: QualityFlagsEvent) => void
+  /** Cuts the baseline, without the Final, once a quality flag has stayed raised this many ms (counted from when it is
+   *  raised, after `raiseMs`): the promise rejects with `CaptureQualityError`. Only within the watched span; a flag
+   *  that cannot be evaluated never cuts. Absent: nothing is cut. Needs the quality flags on. */
+  stopOn?: Partial<Record<QualityFlag, number>>
 }
 
 export interface BaselineDeps {
@@ -124,9 +150,19 @@ export interface BaselineDeps {
   /** @internal */ _sleep?: (ms: number) => Promise<void>
   /** @internal */ _firstFrameTimeoutMs?: number
   /** @internal */ _maxBuffered?: number
+  
+  qualityFlags?: QualityFlagsOption
+  
+  /** @internal */ _qualityTimer?: (fn: () => void, ms: number) => () => void
+  
+  /** @internal */ _document?: VisibilityDocument | null
 }
 
 const FIRST_FRAME_TIMEOUT_MS = 15_000
+
+const QUALITY_TICK_MS = 250
+
+const TRACK_POLL_MS = 250
 
 const LOAN_SETTLE_CAP_MS = 1_000
 
@@ -152,8 +188,12 @@ export async function captureBaseline(
 ): Promise<BaselineCaptureResult> {
   
   let totalMs: number
+  let quality: ResolvedQualityConfig | null
+  let stopOn: StopOnConfig | null
   try {
     totalMs = resolveDuration(opts.durationMs)
+    quality = resolveQualityConfig(deps.qualityFlags, opts.qualityFlags, 'captureBaseline', (m) => new BaselineRequestError(m))
+    stopOn = resolveStopOn(opts.stopOn, quality, (m) => new BaselineRequestError(`captureBaseline.${m}`), 'captureBaseline')
     if (!opts.userId) throw new BaselineRequestError('userId is required: the external_id of the user')
   } catch (e) {
     try { deps.prepared?.giveBack({ faceConsumed: false }) } catch {   }
@@ -185,7 +225,7 @@ export async function captureBaseline(
   
   const unguarded: { fail: ((e: unknown) => void) | null } = { fail: null }
   try {
-    return await runBaseline(deps, opts, totalMs, now, run, unguarded, lease)
+    return await runBaseline(deps, opts, totalMs, quality, stopOn, now, run, unguarded, lease)
   } catch (e) {
     try { unguarded.fail?.(e) } catch {   }
     
@@ -196,10 +236,17 @@ export async function captureBaseline(
 }
 
 async function runBaseline(
-  deps: BaselineDeps, opts: BaselineCaptureOpts, totalMs: number, now: () => number, run: StartupRun | null,
+  deps: BaselineDeps, opts: BaselineCaptureOpts, totalMs: number, quality: ResolvedQualityConfig | null, stopOn: StopOnConfig | null,
+  now: () => number, run: StartupRun | null,
   unguarded: { fail: ((e: unknown) => void) | null }, lease: SessionLoan | null,
 ): Promise<BaselineCaptureResult> {
   const sleep = (ms: number) => (deps._sleep ? deps._sleep(ms) : new Promise<void>((r) => { const t = setTimeout(r, ms); (t as unknown as { unref?: () => void }).unref?.() }))
+  
+  const armTimer = deps._qualityTimer ?? ((fn: () => void, ms: number) => {
+    const id = setInterval(fn, ms)
+    ;(id as unknown as { unref?: () => void }).unref?.()
+    return () => clearInterval(id)
+  })
   run?.tracker.running('engine-setup')
   if (opts.signal?.aborted) {   
     const e = new CaptureAbortedError('engine-setup')
@@ -223,11 +270,13 @@ async function runBaseline(
   
   let phase: StartupStage = 'camera'
   const stageNow = (): StartupStage => (run ? stageInFlight(run, BASELINE_STAGES) : undefined) ?? phase
-  const untilAbort = <T>(p: Promise<T>): Promise<T> => raceAbort(p, cut?.signal, () => new CaptureAbortedError(stageNow()))
+  const untilAbort = <T>(p: Promise<T>): Promise<T> => raceAbort(p, cut?.signal, () => new CaptureAbortedError(stageNow(), { midCapture: batcher != null }))
   const vision = visionStart(run, deps.startup?.timeouts.vision ?? null)
 
   let framesSent = 0
   let framesWithoutPose = 0
+  let framesSentWithoutFace = 0
+  let framesMalformedDropped = 0
   let framesSentWithoutFeaturesMeta = 0
   
   
@@ -240,6 +289,7 @@ async function runBaseline(
   let baselineAttemptId: string | undefined
   let receivedTotal: number | null = null
   let noMetaTotal: number | null = null
+  let noFaceTotal: number | null = null
   let packets = 0
   let torn = false
 
@@ -249,12 +299,31 @@ async function runBaseline(
   let firstFrameSeen = false
   let firstFrameWaiters: (() => void)[] = []
   let batcher: StepBatcher | null = null
+  
+  
+  let monitor: QualityMonitor | null = null
+  let visibility: VisibilityWatch | null = null
+  let disarmTick: (() => void) | null = null
+  let qualitySummary: QualitySummary | null = null
+  let hiddenMs: number | null = null
+  const closeWatch = () => {
+    try { disarmTick?.() } catch {   }
+    disarmTick = null
+    try { visibility?.stop() } catch {   }
+    if (visibility) hiddenMs = visibility.hiddenMs()
+    visibility = null
+    if (monitor) qualitySummary = monitor.summary()
+    monitor = null
+  }
 
   const cbs: FrameSourceCallbacks = {
     onCameraReady: vision.onCameraReady,
-    onFrame: (f: BackendFrame) => {
+    onFrame: (f: BackendFrame, extras?: FrameExtras) => {
       clock.push(now(), f.clientTsMs)
-      if (f.headPose != null && !firstFrameSeen) {
+      
+      qualityCut(monitor?.frame(f, extras?.faceLuma ?? null, null) ?? null)
+      const shape = classifyFrameShape(f)
+      if (shape === 'face' && f.headPose != null && !firstFrameSeen) {
         firstFrameSeen = true
         for (const w of firstFrameWaiters) w()
         firstFrameWaiters = []
@@ -264,9 +333,17 @@ async function runBaseline(
       
       
       
-      
-      
-      if (f.headPose == null) { framesWithoutPose++; return }
+      if (shape === 'malformed') { framesMalformedDropped++; return }
+      if (shape === 'no-face') {
+        framesSentWithoutFace++
+        
+        
+        if (f.featuresMeta == null) framesSentWithoutFeaturesMeta++
+        const { rppg: _rppg, ...rest } = f
+        batcher.push({ ...rest, landmarks: [], blendshapes: [], headPose: null })
+        return
+      }
+      if (f.headPose == null) framesWithoutPose++
       
       
       
@@ -318,7 +395,16 @@ async function runBaseline(
       
       if (isStallOfEndedVideo(code, opts.source)) return
       
-      if (opts.source.type !== 'webcam' && code === 'track-ended') { noteSourceEnded(); return }
+      if (opts.source.type === 'video' && code === 'track-ended') { noteSourceEnded(); return }
+      
+      
+      if (code === 'track-ended' && trackKind(detail) === 'video') {
+        codecErrorCounts[code] = (codecErrorCounts[code] ?? 0) + 1
+        cameraDied('track-ended')
+        return
+      }
+      
+      if (code === 'capture-stalled') monitor?.codecStalled((detail as { cause?: unknown }).cause)
       codecErrorCounts[code] = (codecErrorCounts[code] ?? 0) + 1
     },
   }
@@ -348,6 +434,56 @@ async function runBaseline(
   let wakeOnEnd: (() => void) | null = null
   const noteSourceEnded = () => { sourceEnded = true; wakeOnEnd?.() }
   let unwatchVideoEnd: (() => void) | null = null
+
+  
+  
+  
+  
+  
+  let cutError: Error | null = null
+  let windowClosed = false
+  const throwIfCut = (): void => { if (cutError) throw cutError }
+  const cutCapture = (e: Error): void => {
+    if (cutError || torn || windowClosed || finalHandedOver || cut?.signal.aborted) return
+    cutError = e
+    wakeOnEnd?.()
+  }
+  
+  const cameraDied = (detectedBy: 'track-ended' | 'track-state'): void => {
+    
+    const atStart = opts.source.type === 'webcam' ? WEBCAM_ENDED_AT_START : SOURCE_ENDED_AT_START
+    if (failFirstFrame(new CaptureStartError(atStart, { stage: 'source', reason: 'error' }))) return
+    cutCapture(new CaptureLostError(
+      detectedBy === 'track-ended'
+        ? "the camera's video track ended during the baseline: it cannot be completed. Capture it again."
+        : "the camera's video track was found ended during the baseline: it cannot be completed. Capture it again.",
+      { detectedBy },
+    ))
+  }
+  
+  
+  
+  let disarmPoll: (() => void) | null = null
+  const pollTrack = (): void => {
+    if (opts.source.type === 'video' || torn || windowClosed) return
+    let state: 'live' | 'muted' | 'ended' | null
+    try { state = readVideoTrackState(source, opts.source) } catch { return }
+    
+    if (state === 'ended') cameraDied('track-state')
+  }
+  
+  
+  const qualityCut = (stop: QualityStop | null): void => {
+    if (stop === null) return
+    cutCapture(new CaptureQualityError(
+      `the quality flag "${stop.flag}" stayed raised for ${stop.ms}ms, as asked with stopOn: the baseline was cut. Capture it again.`,
+      { flag: stop.flag, ms: stop.ms },
+    ))
+  }
+  const stopPoll = (): void => {
+    try { disarmPoll?.() } catch {   }
+    disarmPoll = null
+  }
 
   
   const sourceOpts: SourceOpts = {
@@ -387,7 +523,7 @@ async function runBaseline(
       
       
       finalGapWaitMs: null,
-      hiddenMs: null,      
+      hiddenMs,   
       startup: run?.report() ?? null,   
       transcriptionLoad: null,   
       stepWindows: null,   
@@ -402,6 +538,7 @@ async function runBaseline(
       framesBeforeFirstPacket: counters?.framesBeforeFirstPacket ?? null,
       kodecSessionId: source?.kodecSessionId ?? null,
       correlationId: `baseline-${opts.userId}`,
+      qualityFlags: qualitySummary,
     })
     
     
@@ -418,7 +555,13 @@ async function runBaseline(
       if (framesWithoutPose > 0) {
         deps.onWarning?.({
           code: 'frames.noPose',
-          message: `${framesWithoutPose} frame(s) dropped for a missing headPose`,
+          message: `${framesWithoutPose} frame(s) sent without a headPose`,
+        })
+      }
+      if (framesMalformedDropped > 0) {
+        deps.onWarning?.({
+          code: 'frames.malformed',
+          message: `${framesMalformedDropped} frame(s) not sent: their landmarks and blendshapes are neither a face (478 landmarks and 52 blendshapes) nor no face (both empty)`,
         })
       }
       if (framesSentWithoutFeaturesMeta > 0) {
@@ -436,13 +579,16 @@ async function runBaseline(
   
   const fail = (e: unknown): void => {
     releaseSignal()
+    stopPoll()
+    closeWatch()
     const aborted = e instanceof CaptureAbortedError
     if (run) {
       if (aborted) failAborted(run, e)
       else if (stageInFlight(run, ['engine-session'])) { run.tracker.failed('engine-session', 'error'); run.finish('rejected', e) }
       else failCameraStart(run, e)
     }
-    if (aborted) batcher?.cancel()
+    
+    if (aborted || e instanceof CaptureLostError || e instanceof CaptureQualityError) batcher?.cancel()
     emitReport(aborted ? 'abort' : 'error')
   }
   
@@ -459,6 +605,7 @@ async function runBaseline(
     
     lease?.noSpeech()
     phase = 'first-frame'
+    if (opts.source.type !== 'video') disarmPoll = armTimer(pollTrack, TRACK_POLL_MS)
     if (opts.source.type === 'video') {
       const el = opts.source.el
       el.addEventListener('ended', noteSourceEnded)
@@ -517,7 +664,9 @@ async function runBaseline(
       }))
     }
     run?.tracker.done('first-frame')
-  } catch (e) {
+  } catch (caught) {
+    
+    const e = cutError ?? caught
     
     if (e instanceof CaptureAbortedError) lease?.noteAbort()
     
@@ -534,6 +683,8 @@ async function runBaseline(
 
   batcher = new StepBatcher(async (frames, meta) => {
     const out = await deps.transport.postBaseline(opts.userId, frames, { order: meta.order, final: meta.final, framesJson: meta.framesJson })
+    
+    if (torn) return out.ok ? { ok: true } : out
     if (out.ok) {
       
       
@@ -556,6 +707,7 @@ async function runBaseline(
         }
       }
       if (out.withoutFeaturesMeta != null) noMetaTotal = (noMetaTotal ?? 0) + out.withoutFeaturesMeta
+      if (out.withoutFace != null) noFaceTotal = (noFaceTotal ?? 0) + out.withoutFace
       
       
       
@@ -577,6 +729,13 @@ async function runBaseline(
     
     onFinalSending: () => { finalHandedOver = true },
   })
+  if (quality) {
+    monitor = new QualityMonitor(quality, { mode: 'live', now, onChange: opts.onQualityFlags, startWall: now(), stopOn })
+    const m = monitor
+    disarmTick = armTimer(() => { qualityCut(m.tick()) }, QUALITY_TICK_MS)
+  }
+  const doc = deps._document !== undefined ? deps._document : (typeof document !== 'undefined' ? document : null)
+  visibility = watchVisibility(doc, now, (hidden) => { qualityCut(monitor?.setHidden(hidden) ?? null) })
 
   
   
@@ -597,16 +756,20 @@ async function runBaseline(
   let elapsed = 0
   try {
     while (elapsed < totalMs) {
+      
+      throwIfCut()
       const chunk = Math.min(batchMs, totalMs - elapsed)
       
       const ended = new Promise<void>((r) => { if (sourceEnded) r(); else wakeOnEnd = r })
       if (!sourceEnded) await untilAbort(Promise.race([ended, sleep(chunk)]))
       wakeOnEnd = null
+      throwIfCut()
       
       
       if (sourceEnded) break
       elapsed += chunk
       opts.onProgress?.({ fraction: Math.min(1, elapsed / totalMs), elapsedMs: elapsed, totalMs })
+      throwIfCut()
       
       
       
@@ -631,8 +794,17 @@ async function runBaseline(
     
     
     
+    throwIfCut()
+    
+    pollTrack()
+    throwIfCut()
+    windowClosed = true
+    stopPoll()
+    closeWatch()
     source.stop()
-  } catch (e) {
+  } catch (caught) {
+    
+    const e = cutError ?? caught
     
     
     
@@ -646,9 +818,11 @@ async function runBaseline(
   let outcome: SendOutcome
   try {
     
-    if (cut?.signal.aborted) throw new CaptureAbortedError('engine-session')
+    throwIfCut()
+    if (cut?.signal.aborted) throw new CaptureAbortedError('engine-session', { midCapture: true })
     outcome = await untilAbort(batcher.flushFinal())
-  } catch (e) {
+  } catch (caught) {
+    const e = cutError ?? caught
     
     
     
@@ -674,8 +848,10 @@ async function runBaseline(
     packetsReceived: serverFinal.packetsReceived,
     packetsExpected: serverFinal.packetsExpected,
     framesSent, framesReceived: receivedTotal, framesReceivedWithoutFeaturesMeta: noMetaTotal,
-    framesSentWithoutFeaturesMeta, framesWithoutPose, packets,
+    framesReceivedWithoutFace: noFaceTotal,
+    framesSentWithoutFeaturesMeta, framesWithoutPose, framesSentWithoutFace, framesMalformedDropped, packets,
     ...(baselineAttemptId !== undefined ? { baselineAttemptId } : {}),
+    qualityFlags: qualitySummary,
   }
 
   function verdict(outcome: SendOutcome): Error | null {

@@ -8,6 +8,7 @@ import { CaptureStartError, UnknownOptionError } from './engine2/errors'
 import { DEFAULT_STARTUP_TIMEOUTS } from './startup/options'
 import { videoElementAudioTracks, waitForVideoMetadata } from './videoAudio'
 import { videoCanvasStream, type VideoCanvasStream } from './videoCanvas'
+import type { FrameExtras } from './quality/faceLuma'
 import type { KeepResultLike, KeptReturn, KodecPreparedLike, PreparedLoan } from './engine2/preparedSlot'
 
 export { FORWARDED_CODEC_EVENTS, PACKET_MATCH_TOLERANCE_MS } from './kodecFrames'
@@ -106,7 +107,8 @@ export interface FrameSourceCallbacks {
   
   
   onCameraReady?: () => void
-  onFrame: (frame: BackendFrame) => void
+  
+  onFrame: (frame: BackendFrame, extras?: FrameExtras) => void
   onLive?: (signal: LiveSignal) => void
   
   
@@ -194,6 +196,11 @@ export interface FrameSource {
   /** @internal */ readonly preparedFaceConsumed?: boolean
   /** @internal */ readonly preparedNotices?: readonly PreparedNotice[]
   stop(): void
+  /**
+   * The state of the video track the source reads: `'live'`, `'muted'` or `'ended'`, or `null` when it has no track to
+   * read or has not started.
+   */
+  videoTrackState?(): 'live' | 'muted' | 'ended' | null
   /** The id kodec generated for this capture, or null before start(). */
   readonly kodecSessionId: string | null
 }
@@ -208,6 +215,8 @@ export class KodecFrameSource implements FrameSource {
   private instance: Kodec | null = null
   private stream: MediaStream | null = null
   private ownsStream = false
+  
+  private streamHasSourceTrack = false
   private canvas: VideoCanvasStream | null = null
   private stopped = false
   
@@ -303,6 +312,11 @@ export class KodecFrameSource implements FrameSource {
   
   get mediaStream(): MediaStream | null { return this.stream }
 
+  videoTrackState(): 'live' | 'muted' | 'ended' | null {
+    if (!this.streamHasSourceTrack || this.stream === null) return null
+    return trackState(this.stream)
+  }
+
   
   
   
@@ -340,16 +354,19 @@ export class KodecFrameSource implements FrameSource {
       
       if (this.stopped) { this.releaseLateStream(this.stream); return }
       this.ownsStream = true
+      this.streamHasSourceTrack = true
       this.cb.onStarted?.(this.makePreview(this.stream))
     } else if (source.type === 'stream') {
       
       
       this.stream = source.stream
+      this.streamHasSourceTrack = true
       this.ownsStream = false
       this.cb.onStarted?.(this.makePreview(source.stream))
     } else {
       this.canvas = videoCanvasStream(source.el, this.fps)
       this.stream = this.canvas.stream
+      this.streamHasSourceTrack = false
       
       
       
@@ -481,10 +498,8 @@ export class KodecFrameSource implements FrameSource {
       
       
       if (sourceHasEnded(source, this.stream)) {
-        throw new CaptureStartError(source.type === 'webcam'
-          ? WEBCAM_ENDED_AT_START
-          : 'the capture source has already ended: pass a live stream or a video that is still playing',
-        { stage: 'source', reason: 'error' })
+        throw new CaptureStartError(source.type === 'webcam' ? WEBCAM_ENDED_AT_START : SOURCE_ENDED_AT_START,
+          { stage: 'source', reason: 'error' })
       }
       
       const kodecLimits: LoadLimits = {}
@@ -833,7 +848,7 @@ function stopQuietly(kodec: Kodec): void {
 
 
 function guardCallbacks(cb: FrameSourceCallbacks, live: () => boolean): FrameSourceCallbacks {
-  const out: FrameSourceCallbacks = { onFrame: (f) => { if (live()) cb.onFrame(f) } }
+  const out: FrameSourceCallbacks = { onFrame: (f, x) => { if (live()) cb.onFrame(f, x) } }
   if (cb.onLive) out.onLive = (s) => { if (live()) cb.onLive!(s) }
   if (cb.onSignals) out.onSignals = (s) => { if (live()) cb.onSignals!(s) }
   if (cb.onLandmarks) out.onLandmarks = (l) => { if (live()) cb.onLandmarks!(l) }
@@ -850,10 +865,28 @@ export const WEBCAM_ENDED_AT_START =
   'the camera stopped sending video while the capture was starting: check that no other app is using it and try again'
 
 
+/** @internal */
+export const SOURCE_ENDED_AT_START = 'the capture source has already ended: pass a live stream or a video that is still playing'
+
+
 function sourceHasEnded(source: CaptureSource, stream: MediaStream): boolean {
   if (source.type === 'video') return source.el.ended === true
   if (source.type !== 'stream' && source.type !== 'webcam') return false
   return stream.getVideoTracks?.()[0]?.readyState === 'ended'
+}
+
+
+function trackState(stream: MediaStream): 'live' | 'muted' | 'ended' | null {
+  const track = stream.getVideoTracks?.()[0]
+  if (!track) return null
+  if (track.readyState === 'ended') return 'ended'
+  return track.muted === true ? 'muted' : 'live'
+}
+
+/** @internal */
+export function readVideoTrackState(source: FrameSource, input: CaptureSource): 'live' | 'muted' | 'ended' | null {
+  if (input.type === 'stream') return trackState(input.stream)
+  return source.videoTrackState?.() ?? null
 }
 
 

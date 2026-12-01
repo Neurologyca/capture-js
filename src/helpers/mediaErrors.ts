@@ -1,10 +1,10 @@
 /* SPDX-License-Identifier: LicenseRef-Neurologyca-SDK-1.0 */
-import { CaptureAbortedError, CaptureStartError, PrepareError, RecorderUnsupportedError } from '../engine2/errors'
+import { CaptureAbortedError, CaptureLostError, CaptureStartError, PrepareError, RecorderUnsupportedError } from '../engine2/errors'
 
 
 
 
-export type MediaProblem = 'denied' | 'no-device' | 'in-use' | 'constraints' | 'insecure-context' | 'no-frames' | 'recorder-unsupported' | 'model-load'
+export type MediaProblem = 'denied' | 'no-device' | 'in-use' | 'constraints' | 'insecure-context' | 'no-frames' | 'recorder-unsupported' | 'model-load' | 'camera-lost'
 
 export function classifyMediaError(
   e: unknown,
@@ -18,8 +18,11 @@ export function classifyMediaError(
   }
   
   if (e instanceof CaptureAbortedError || (e as { code?: unknown })?.code === 'E_CAPTURE_ABORTED') return null
+  if (e instanceof CaptureLostError || (e as { code?: unknown })?.code === 'E_CAPTURE_LOST') return 'camera-lost'
   
   if (e instanceof PrepareError || (e as { code?: unknown })?.code === 'E_PREPARE') return null
+  
+  
   if (e instanceof CaptureStartError || (e as { code?: unknown })?.code === 'E_CAPTURE') {
     return (e as { stage?: unknown }).stage === 'face-model' ? 'model-load' : 'no-frames'
   }

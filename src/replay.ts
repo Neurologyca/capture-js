@@ -23,6 +23,10 @@ export type { RecordingManifest, ManifestStep, ModeDecision, StimulusSample } fr
 
 
 export type { SessionReport, TranscriptionCut, ReplayReport, InterpretationSource } from './sessionReport'
+
+export type { QualitySummary, QualityFlagSummary, QualityStepSummary } from './quality/monitor'
+export { QUALITY_FLAGS } from './quality/flags'
+export type { QualityFlag } from './quality/flags'
 export type { InterpretationMode } from './engine2/types'
 export type { FrameClockStats } from './frameClockMeter'
 export type { SpeechSlice } from './speechAccumulator'

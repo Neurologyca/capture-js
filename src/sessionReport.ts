@@ -26,6 +26,7 @@ import type { StepTranscription } from './stepTranscription'
 import type { CaptureQualitySummary, ModelDownload, SpeechDiscarded, TranscriptionSetup } from './codecFacts'
 import type { InterpretationMode } from './engine2/types'
 import type { StartupReport } from './startup/types'
+import type { QualitySummary } from './quality/monitor'
 
 
 
@@ -261,7 +262,11 @@ export interface SessionReport {
   
   
   
+  
   hiddenMs: number | null
+  
+  
+  qualityFlags: QualitySummary | null
   
   
   
@@ -336,6 +341,23 @@ export interface ReplayReport {
 
 
 
+function cloneQualitySummary(q: QualitySummary | null): QualitySummary | null {
+  if (q == null) return null
+  const byFlag = (b: QualitySummary['byFlag']): QualitySummary['byFlag'] => {
+    const out = {} as QualitySummary['byFlag']
+    for (const [k, v] of Object.entries(b) as [keyof QualitySummary['byFlag'], QualitySummary['byFlag'][keyof QualitySummary['byFlag']]][]) {
+      out[k] = v == null ? null : { ...v }
+    }
+    return out
+  }
+  return {
+    frames: q.frames,
+    unevaluatedMs: q.unevaluatedMs,
+    byFlag: byFlag(q.byFlag),
+    steps: q.steps.map((s) => ({ ...s, byFlag: byFlag(s.byFlag) })),
+  }
+}
+
 export function buildSessionReport(inputs: {
   endedBy: SessionReport['endedBy']
   clock: FrameClockStats
@@ -379,6 +401,8 @@ export function buildSessionReport(inputs: {
   finalGapWaitMs: number | null
   
   hiddenMs: number | null
+  
+  qualityFlags: QualitySummary | null
   
   stepWindows: { step: number; startedMs: number; endedMs: number; mediaPid: string | null }[] | null
   
@@ -457,6 +481,9 @@ export function buildSessionReport(inputs: {
     interpretationMode: inputs.interpretationMode ?? null,
     finalGapWaitMs,
     hiddenMs,
+    
+    
+    qualityFlags: cloneQualitySummary(inputs.qualityFlags),
     startup: inputs.startup,
     transcriptionLoad: inputs.transcriptionLoad ? { ...inputs.transcriptionLoad } : null,
     

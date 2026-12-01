@@ -109,11 +109,18 @@ export type { SpeechSlice } from './speechAccumulator'
 
 export type { TranscriptionSetup, CaptureQualitySummary, ModelDownload } from './codecFacts'
 
+
+export { QUALITY_FLAGS } from './quality/flags'
+export type { QualityFlag, QualityThresholds, QualityValues, FaceLumaReading } from './quality/flags'
+export type { QualityFlagsEvent, QualitySummary, QualityFlagSummary, QualityStepSummary, StopOnConfig } from './quality/monitor'
+export type { QualityFlagsConfig, QualityFlagsOption } from './quality/config'
+export type { FrameExtras } from './quality/faceLuma'
+
 export type { StepTranscription } from './stepTranscription'
 
 export {
   ProtocolUsageError, PlanIncompleteError, StepSequenceError, StepDurationError, SessionDirtyError,
-  FlowUnsupportedError, TaxonomyInvalidError, EmptyStepError, CaptureStartError, CaptureAbortedError, UnknownOptionError, MediaUnknownError, SessionInvalidError, AnalysisFailedError,
+  FlowUnsupportedError, TaxonomyInvalidError, EmptyStepError, CaptureStartError, CaptureAbortedError, CaptureLostError, CaptureQualityError, UnknownOptionError, MediaUnknownError, SessionInvalidError, AnalysisFailedError,
   CadenceError, RecorderUnsupportedError, RecordingLostError, StorageFullError, CaptureIdInUseError, PrepareError,
   StreamInUseError,
 } from './engine2/errors'

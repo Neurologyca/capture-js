@@ -8,6 +8,7 @@ import { prepareRecording } from '../startup/recordPrepare'
 import { createPreparer, type Preparer, type SessionKeeper } from './preparer'
 import type { KodecPreparedLike } from './preparedSlot'
 import { BaselineRequestError, UnknownOptionError } from './errors'
+import { resolveQualityConfig, type QualityFlagsOption } from '../quality/config'
 import { assertStepDurationsOption, type StepDurationsMode } from './stepTiming'
 import { assertCredentialsOption } from '../credentials'
 import { captureBaseline, type BaselineCaptureOpts, type BaselineCaptureResult } from './baselineCapture'
@@ -44,6 +45,14 @@ export interface ProtocolClientConfig {
    * while a capture waits for its results.
    */
   keepPrepared?: boolean
+  /**
+   * The capture-quality flags (`no-face`, `head-pose`, `off-center`, `face-small`, `low-light`, `no-frames`, `hidden`), on by
+   * default. `false` turns them off; an object tunes them (`thresholds`, `raiseMs`, `clearMs`, `gapMs`). It is the default of every
+   * `captureProtocol` and `captureBaseline` of this client, and the call's own `qualityFlags` overrides it, key by key. A value out of
+   * range or an unknown key throws `UnknownOptionError` when the client is built. Live mode only: in `mode: 'record'` it is read
+   * only by `captureBaseline`.
+   */
+  qualityFlags?: QualityFlagsOption
   
   
   
@@ -322,6 +331,8 @@ const IN_RECORD_MODE: Record<keyof ProtocolClientConfig, 'used' | 'ignored' | 'b
   startup: 'used', onStartupStage: 'used',
   
   correlationId: 'ignored', keepPrepared: 'ignored',
+  
+  qualityFlags: 'baseline',
   query: 'ignored', transcribe: 'ignored', transcribeSteps: 'ignored', outcomeDeadlineMs: 'ignored',
   sleepBand: 'ignored', onStatus: 'ignored', onResult: 'ignored', onInterpretation: 'ignored',
   onInterpretationDetails: 'ignored', onProgress: 'ignored', onTranscript: 'ignored', onLive: 'ignored', onSignals: 'ignored',
@@ -484,6 +495,9 @@ export function createProtocolClient(config: ProtocolClientConfig): ProtocolClie
       `createProtocolClient: keepPrepared must be a boolean (got ${JSON.stringify(config.keepPrepared)}).`,
     )
   }
+  
+  
+  resolveQualityConfig(config.qualityFlags, undefined, 'createProtocolClient', (m) => new UnknownOptionError(m))
   assertStepDurationsOption(config.stepDurations, 'createProtocolClient')
   assertCredentialsOption(config.credentials, 'createProtocolClient')
   
@@ -584,6 +598,7 @@ export function createProtocolClient(config: ProtocolClientConfig): ProtocolClie
           
           sleepBand: config.sleepBand,
           stepDurations: config.stepDurations,
+          qualityFlags: config.qualityFlags,
           onStatus: config.onStatus, onResult: config.onResult, onInterpretation: config.onInterpretation,
           onInterpretationDetails: config.onInterpretationDetails, onProgress: config.onProgress,
           onWarning: config.onWarning, onError: config.onError, onTranscript: config.onTranscript,
@@ -645,6 +660,7 @@ export function createProtocolClient(config: ProtocolClientConfig): ProtocolClie
           fps: config.fps ?? config.tenant?.fps,
           models: config.models, channels: config.channels, kodec: config.kodec,
           onWarning: config.onWarning, onReport: config.onReport, onCodecEvent: config.onCodecEvent,
+          qualityFlags: config.qualityFlags,
           
           startup, onStartupStage: config.onStartupStage,
           makeSource: config._makeSource,

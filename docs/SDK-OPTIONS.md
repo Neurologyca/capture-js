@@ -25,8 +25,8 @@ to zero — it is letting the default value decide, which is sometimes kodec's a
 
 ## 1 · `ProtocolClientConfig` — the client
 
-`createProtocolClient(config)`. The interface declares **39 public fields**. The count already includes
-record mode (§1.10: three public ones, `mode`, `onRecording` and `recording`), `stepDurations` (§1.13), `keepPrepared` (§1.14) and the two of the startup, `startup` and `onStartupStage` (§7.2).
+`createProtocolClient(config)`. The interface declares **40 public fields**. The count already includes
+record mode (§1.10: three public ones, `mode`, `onRecording` and `recording`), `stepDurations` (§1.13), `keepPrepared` (§1.14), `qualityFlags` (§1.16) and the two of the startup, `startup` and `onStartupStage` (§7.2).
 A key that is none of them throws `E_UNKNOWN_OPTION` when the client is built, as in `createRecordingClient`; if it is
 an option of each capture (`signal`, `captureId`…), the message says it goes in `captureProtocol`.
 
@@ -163,9 +163,9 @@ capture and `onStartupStage`, which also works in record mode) and `onRecording`
 | `onWarning` | Warnings | **It is not noise.** The most telling ones are listed in [`INTEGRATION.md` §7.4](INTEGRATION.md#74--warnings) |
 | `onError` | Pipeline failures | `{ code, message, recoverable, stepOrder? }`. **Usage** errors do not arrive here: they go directly to whoever caused them, not always synchronously (INTEGRATION.md §7.2). `E_CONFLICT` also carries `reason` and `conflict` (the reasons of the 409, typed in `CONFLICT_REASONS` — `INTEGRATION.md` §7.3) |
 | `onTranscript` | For every piece of speech | `{ startMs, endMs, spokenMs, text, stepOrder, items? }`. The text **does not leave the device** through this channel. Each element of `items` carries kodec's `closedBy` (`'silence'`, `'max-length'` or `'flush'`; `null` if it did not give it) and its `retried` (`true` if kodec rescued that text by retrying a low-confidence cut in halves; `null` if it did not say — kodec earlier than 4.1.3). ⚠️ `stepOrder` is the step whose `Final` **delivered** the piece, not the one in which it was said: a step's tail arrives in the next one, **even if that next one does not transcribe** (`transcribeSteps` excluded it) — to reattribute it use each element's `startMs`/`endMs`, never `stepOrder`. Each element also carries `silero: SttSileroMeasure \| null`, the Silero VAD's measure of that utterance (windows, ratio, mean, maximum and whether it accepted it), or `{ error }` if Silero's inference failed; `null` if kodec did not give it |
-| `onLive` | ~30 Hz | Only the head pose. Cheap |
+| `onLive` | ~30 Hz | Only the head pose. Cheap. Not during `captureBaseline` |
 | `onSignals` | ~30 Hz | kodec's **whole** packet (pulse, audio, hands, body, gamma, face), for painting. **It does not travel to the Engine** |
-| `onLandmarks` | ~30 Hz | 478 landmarks + 52 blendshapes per frame, for painting a mesh. The most expensive of the three if you repaint on each one |
+| `onLandmarks` | ~30 Hz | 478 landmarks + 52 blendshapes per frame, for painting a mesh. The most expensive of the three if you repaint on each one. Not during `captureBaseline` |
 | `onCodecEvent` | kodec life-cycle events | **One channel, not sixteen callbacks.** `FORWARDED_CODEC_EVENTS` (exported as a **value**, so that you can branch without copying a list that goes stale) carries **16 names** today, among them `load-stage` (each change in the stages of a kodec load: what the SDK turns into the startup's sub-stages, §7.2). `packet` and `landmarks` are **not** there: they run at 30 Hz and have their own channel |
 | `onReport` | **Exactly once** per capture | The `SessionReport`. **It is not part of the POST.** It is the only telemetry you have when something goes wrong. It carries `hiddenMs` (ms with the page hidden while the session was open; `null` without `document`), and `cancel` —the result of `cancelSession`— may come filled in after a `stop()` in an invalid session, which cancels when it is safe instead of throwing `PlanIncompleteError` |
 | `onStartupStage` | On every change of a startup stage | A `StartupStageEvent` with the stage, its status and a message ready for the person (`userMessage`). Also in record mode and in `captureBaseline`. If it throws, it is ignored. See §7.2 |
@@ -431,6 +431,49 @@ It returns a `ProtocolStreamHandle`: `userProtocolId`, `closed` and `close()` (i
 enrolment uses this client's stream of it, `openStream` throws `StreamInUseError` (`E_STREAM_IN_USE`); it also throws
 when called from inside an `onClose('replaced')` for the same enrolment.
 
+### 1.16 · `qualityFlags` — capture quality
+
+The seven capture-quality flags, what they mean, what to tell the person for each one and how they behave (stability,
+gaps, the hidden tab, the summary at the close) are in [`INTEGRATION.md`](INTEGRATION.md) §3.4, «Capture quality»;
+how a baseline is cut by one, in §3.3. Here, the options and their ranges.
+
+| Option | Type | Default | What it does and what it costs |
+|---|---|---|---|
+| `qualityFlags` | `false \| QualityFlagsConfig` | **on, with its defaults** | The capture-quality flags, over every `captureProtocol` and `captureBaseline` of this client: `QUALITY_FLAGS` lists them (`'no-face'`, `'head-pose'`, `'off-center'`, `'face-small'`, `'low-light'`, `'no-frames'`, `'hidden'`). `false` turns them off; `{ thresholds?, raiseMs?, clearMs?, gapMs? }` tunes them (`raiseMs` and `clearMs` **500**, `gapMs` **1 000**). The `qualityFlags` of a call overrides this one, key by key. A value out of range or an unknown key throws `UnknownOptionError` when the client is built. **Live only**: with `mode: 'record'` the warning `recording.option-ignored` says it is still read by `captureBaseline`, and `createRecordingClient` does not have it. Each capture also takes `onQualityFlags` and `qualityFlags` (§3) |
+
+The same `qualityFlags` goes on each `captureProtocol` and `captureBaseline` call: the call wins key by key and
+`thresholds` field by field; `false` on the call turns the flags off for it, and an object turns them on even if the
+client said `false`. Out of range, it throws `UnknownOptionError` in `createProtocolClient` and `captureProtocol`, and
+`BaselineRequestError` in `captureBaseline`, always before opening the camera.
+
+| Key | Default | Range | Unit | Flag | Status |
+|---|---|---|---|---|---|
+| `raiseMs` | 500 | ≥ 0 | ms of media time | every per-frame flag | — |
+| `clearMs` | 500 | ≥ 0 | ms of media time | every per-frame flag | — |
+| `gapMs` | 1 000 | > 0 | ms of wall time | every per-frame flag | — |
+| `thresholds.pitchUpDeg` | 10 | (0, 90] | degrees | `head-pose` | Looking up (negative pitch); in kodec's head pose a positive pitch is looking down |
+| `thresholds.pitchDownDeg` | 20 | (0, 90] | degrees | `head-pose` | Looking down (positive pitch) |
+| `thresholds.yawDeg` | 35 | (0, 90] | degrees | `head-pose` | Proposed |
+| `thresholds.rollDeg` | 20 | (0, 90] | degrees | `head-pose` | Proposed |
+| `thresholds.offCenterMarginRatio` | 0.07 | [0, 0.5) | fraction of the frame, per side | `off-center` | Ours, tolerant |
+| `thresholds.offCenterMinInsideRatio` | 0.80 | (0, 1] | fraction of the face box | `off-center` | Ours, tolerant |
+| `thresholds.faceSmallMinHeightRatio` | 0.15 | (0, 1] | fraction of the frame's height | `face-small` | Provisional |
+| `thresholds.lowLightMinLuma` | `null` | (0, 255] or `null` | luma 0-255 | `low-light` | No default until measured: `null` does not evaluate it, and without the face's light from kodec it is never evaluated |
+
+`no-frames` (more than 3 000 ms without a frame, or kodec's stall) and `hidden` have nothing to tune.
+
+The options of each call that go with it:
+
+| Option | Of | What it does |
+|---|---|---|
+| `onQualityFlags` | `captureProtocol`, `captureBaseline` | `(e: QualityFlagsEvent) => void`, on every change of the raised or unevaluated flags; an exception it throws is swallowed |
+| `stopOn` | `captureBaseline` only | `StopOnConfig`, `{ [flag]: ms }`: cuts the baseline with `CaptureQualityError` once a flag has stayed raised that long. Off by default. An unknown flag throws `UnknownOptionError`; a duration that is not a finite number > 0, or `stopOn` with `qualityFlags: false`, `BaselineRequestError` |
+
+**Record mode and the replay.** `createRecordingClient` does not have the option, and `captureProtocol` in
+`mode: 'record'` rejects `qualityFlags` and `onQualityFlags` with `UnknownOptionError`. The processor's replay summarises
+the recording in `SessionReport.qualityFlags` with the defaults: `ReplayConfig` takes no configuration of the flags in
+this version.
+
 ---
 
 ## 2 · `TenantConfig` — the `neuro.config.json`
@@ -480,7 +523,7 @@ credentials live in your backend's environment and only there.
 
 ## 3 · `CaptureProtocolOpts` — one capture
 
-`client.captureProtocol(opts)`. Seventeen fields. **Any other one
+`client.captureProtocol(opts)`. Nineteen fields. **Any other one
 throws `UnknownOptionError` before touching the camera**, and if the option belongs to the client it says that it goes in
 `createProtocolClient`. An `undefined` value does not count as an option.
 
@@ -512,6 +555,8 @@ canvas and the capture can fall to ~1 frame/s. Keep the tab visible.
 | `gaze` | `GazeTracker` | absent | The eyetracker, from `createGazeTracker()`. With it, every kodec frame goes through the eyetracker and, once calibrated, travels with its `gaze` block (the gaze and where the stimulus is, as % of the window); without it the capture is unchanged. The app asks for the calibration and the recalibrations and draws them: §3.2. **Live only**: in `mode: 'record'` it throws `UnknownOptionError` |
 | `signal` | `AbortSignal` | absent | Cancels the startup. Aborted before `captureProtocol` resolves, it rejects with `CaptureAbortedError` (`E_CAPTURE_ABORTED`; its `stage` says where it was) after releasing what was opened: the camera, the microphone, the pair's slot and, if `/context` had already been called, the Engine session (the SDK waits for that call to end and cancels it). Aborted afterwards, it does nothing: end with the handle's `abort()` or `stop()`. In record mode, the same until `captureProtocol` resolves. In `captureBaseline` it works until the last packet leaves for the Engine. See §7.2 |
 | `transcribe` | `false` | the client's | This capture **without the microphone or transcription**, in a client that transcribes: the «continue without voice» path without building another client. **Only `false` fits**: transcription is configured on the client (`createProtocolClient({ transcribe })`), and any other value (`true`, an object, `null`, a string, `0`) rejects with `UnknownOptionError` (`E_UNKNOWN_OPTION`) before anything is touched. With `false` the microphone is not requested, nothing is transcribed, the startup report says `transcription: 'not-requested'`, and neither the client's `transcribeSteps` warnings nor `transcription.off-on-voice-step` are emitted for this capture; the voice steps reach the Engine without a transcript. What `prepare()` prepared: the face is adopted as usual and the speech is released as soon as the startup adopts the face (`prepared.speech: 'unused'`); it does not count as a failure of the preparation. Once a capture has started with what was prepared, it is gone: its teardown releases the speech, so after a `first-frame` failure («the face is not seen») a retry loads the speech again; `transcribe: false` is still the way not to wait for it (the face loads again, from the browser's cache). **Live only**: in `mode: 'record'` it throws `UnknownOptionError`, and `createRecordingClient` does not know it |
+| `qualityFlags` | `false \| QualityFlagsConfig` | the client's | This capture's quality flags: it overrides the client's key by key, and `thresholds` field by field; `false` turns them off for this capture. A value out of range or an unknown key throws `UnknownOptionError` before anything is touched. **Live only**: in `mode: 'record'` it throws `UnknownOptionError`. See §1.16 |
+| `onQualityFlags` | `(e: QualityFlagsEvent) => void` | absent | Each change of this capture's raised or unevaluated quality flags, with `stepOrder` and the last `values` (`INTEGRATION.md` §3.4, «Capture quality»). An exception it throws is swallowed. **Live only**: in `mode: 'record'` it throws `UnknownOptionError` |
 
 ---
 
@@ -1042,7 +1087,7 @@ Everything that is off by default in this SDK, and why:
 
 ## 9 · How the fields are counted
 
-- **The counts** (39 public fields of the client, 11 of `ReplayConfig` and 7 of `ReplayInput`, 14 callbacks, 5 of `OpenStreamOptions`, 16 forwarded events, 13 fields of `TranscribeConfig`, 7 of `KodecTuning`, 9 forbidden fragments) are
+- **The counts** (40 public fields of the client, 11 of `ReplayConfig` and 7 of `ReplayInput`, 14 callbacks, 5 of `OpenStreamOptions`, 16 forwarded events, 13 fields of `TranscribeConfig`, 7 of `KodecTuning`, 9 forbidden fragments) are
   counted over the **structure** of the public types —the fields of each interface, the elements of each list—.
 - **The fps figures** (an upper-range Android phone, a laptop with an AMD integrated GPU) are ranges from real sessions, not guarantees: measure on your
   devices.

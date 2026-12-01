@@ -1144,7 +1144,7 @@ The handle exposes seven things:
 | `analyze(up, pm)` | Asks for the interpretation. Throws `AnalysisFailedError` if it comes back `status: "failed"` |
 | `getBaselineInfo(userId)` | The user's baseline, or `null` if they have none |
 | `openStream(userProtocolId, opts?)` | Opens the enrolment's stream before its capture, to hear the baseline's events; the `captureProtocol` of that `userProtocolId` on this client reuses its connection. See §3.3, «Baseline before the capture» |
-| `captureBaseline(opts)` | Records the user's baseline and sends it to the Engine. `{ userId, source, durationMs?, onStarted?, onProgress?, signal? }`. `durationMs` defaults to **30,000**, range `[1 000, 60 000]`, integer — outside it, it throws `BaselineRequestError` (§7.2) **before** opening the camera. Returns `{ complete, missingOrders, packetsReceived, packetsExpected, framesSent, framesReceived, framesReceivedWithoutFeaturesMeta, framesSentWithoutFeaturesMeta, framesWithoutPose, packets, baselineAttemptId? }`. `baselineAttemptId` is the Engine's id for the attempt (absent when it does not send it; §3.3, «Baseline before the capture»). `complete` is `true` (the Engine confirmed the whole sequence) or `null` (the Engine did not report it); **never `false`**, because an incomplete capture throws `BaselineIncompleteError` (§7.2) instead of resolving — `framesReceivedWithoutFeaturesMeta` is what the SERVER confirmed (`null` if it did not say); `framesSentWithoutFeaturesMeta` is what THE CLIENT counted itself among what it did send, never `null`. Only one capture per `userId` at a time on this page — a second one while the first is still in flight also throws `BaselineRequestError` (§7.2) |
+| `captureBaseline(opts)` | Records the user's baseline and sends it to the Engine. `{ userId, source, durationMs?, onStarted?, onProgress?, signal?, qualityFlags?, onQualityFlags?, stopOn? }`. `durationMs` defaults to **30,000**, range `[1 000, 60 000]`, integer — outside it, it throws `BaselineRequestError` (§7.2) **before** opening the camera. Returns `{ complete, missingOrders, packetsReceived, packetsExpected, framesSent, framesReceived, framesReceivedWithoutFeaturesMeta, framesReceivedWithoutFace, framesSentWithoutFeaturesMeta, framesWithoutPose, framesSentWithoutFace, framesMalformedDropped, packets, baselineAttemptId?, qualityFlags }`. `baselineAttemptId` is the Engine's id for the attempt (absent when it does not send it; §3.3, «Baseline before the capture»). `complete` is `true` (the Engine confirmed the whole sequence) or `null` (the Engine did not report it); **never `false`**, because an incomplete capture throws `BaselineIncompleteError` (§7.2) instead of resolving — `framesReceivedWithoutFeaturesMeta` is what the SERVER confirmed (`null` if it did not say); `framesReceivedWithoutFace` is the number of faceless frames the SERVER counted, summed over its answers (`null` if it did not say); `framesSentWithoutFeaturesMeta` is what THE CLIENT counted itself among what it did send, never `null`; `framesWithoutPose` counts the frames SENT with a face and without `headPose`; `framesSentWithoutFace`, those sent with no face (empty landmarks and blendshapes, `headPose: null`, no `rppg`); `framesMalformedDropped`, those NOT sent because landmarks and blendshapes disagreed (warning `frames.malformed`). `qualityFlags` (`false` or `{ thresholds?, raiseMs?, clearMs?, gapMs? }`) turns the quality flags off or tunes them; a value out of range throws `BaselineRequestError` and an unknown key `UnknownOptionError`, both **before** opening the camera. They watch from the frame after the first one with a face and a pose until the window closes: `onQualityFlags` fires on each change in that span, with `stepOrder: null`; the result's `qualityFlags` is its summary (`steps: []`), `null` with `qualityFlags: false`; and `SessionReport.hiddenMs` covers the same span. `stopOn` (`{ [flag]: ms }`, off by default) cuts the baseline in that span once a flag has stayed raised that many ms, counted from when it is raised (so `raiseMs + ms` without a face for `no-face`): the promise rejects with `CaptureQualityError` (`flag`, `ms`) and **the Final is not sent**; the per-frame flags count media time and a gap or a hidden tab breaks their streak, `hidden` and `no-frames` count wall time (`no-frames` never cuts a hidden tab; `hidden` cuts at the latest on return, since a hidden tab slows the timers); a flag that cannot be evaluated never cuts. An unknown flag throws `UnknownOptionError`, a duration that is not a finite number > 0 or a `stopOn` with `qualityFlags: false` throws `BaselineRequestError`, both **before** opening the camera. Only one capture per `userId` at a time on this page — a second one while the first is still in flight also throws `BaselineRequestError` (§7.2) |
 
 The session is driven by steps:
 
@@ -1518,6 +1518,91 @@ to paint a date or a countdown.
 
 The errors of `captureBaseline()` are in the table of §7.2, next to `BaselineRequestError`.
 
+#### What a baseline sends, and how it is cut
+
+- **Frames without a face are sent.** Inside the baseline's window a frame with no face (empty `landmarks` and
+  `blendshapes`) travels with `headPose: null` and no `rppg`, and the Engine judges the attempt: one with too many of
+  them is stored and comes out `invalid` (its `baseline.computed` says so). A frame with a face and no pose is sent
+  too (`framesWithoutPose`). A frame that is neither a face (478 landmarks and 52 blendshapes) nor no face (both empty)
+  —one empty and the other not, or a wrong count such as 468 + 52— is never sent: it counts in
+  `framesMalformedDropped` and warns `frames.malformed`. `framesSentWithoutFace` against `framesReceivedWithoutFace`
+  (what the Engine counted) checks the path end to end. `captureProtocol` does not change: it still sends no frame
+  without a face or without a pose.
+- **So `E_EMPTY_STEP` is almost unreachable in a baseline**: what it used to catch, an attempt with no face, is now the
+  Engine's to judge (`invalid`). The startup does not change: it waits for a first frame with a face and a pose and,
+  without one, fails with `E_CAPTURE` (`CaptureStartError`, stage `'first-frame'`, reason `'timeout'`) after 15 s.
+- **A lost camera always cuts it**, with `{ type: 'webcam' }` and `{ type: 'stream' }`: from the first frame until the
+  window closes, a video track that ends, or that is found `ended`, rejects at once with `CaptureLostError`
+  (`E_CAPTURE_LOST`) and **the Final is not sent**. Before the first frame it is `CaptureStartError`. A `muted` track,
+  or a live one with no frames, does not cut: `no-frames` rises, and `stopOn: { 'no-frames': n }` cuts it if you want.
+  For the end of a file to be the end of the source (the Final goes with what was captured), use `{ type: 'video' }`.
+- **`stopOn`, only if you ask for it** (off by default; only `captureBaseline` has it, a protocol is never cut by
+  quality). `stopOn: { 'no-face': 5000 }` cuts once `no-face` has stayed raised 5 000 ms, with `CaptureQualityError`
+  (`E_CAPTURE_QUALITY`, `flag`, `ms`) and no Final. The rules:
+  - it only watches from the frame after the first one with a face and a pose until the window closes: it never brings
+    forward the `E_CAPTURE` of the startup;
+  - the count starts when the flag is RAISED, so the time without a face before the cut is `raiseMs + ms`; media time
+    for the per-frame flags, wall time (a 250 ms tick) for `no-frames` and `hidden`;
+  - a gap, or a hidden tab, breaks the count of the per-frame flags: a stall never cuts for `no-face`. `no-frames` is
+    not raised with the tab hidden and its count pauses meanwhile, so it never cuts a hidden tab;
+  - `stopOn: { hidden: n }` counts wall time, and a hidden tab slows the timers to about one per second: the cut can
+    come up to ~1 s late, or only when the person comes back to the tab;
+  - two flags due in the same tick: the first in the order of `QUALITY_FLAGS` wins; the error's `ms` is the duration
+    you set;
+  - a flag that cannot be evaluated in that session (`low-light` without the face's light) never cuts;
+  - an unknown flag throws `UnknownOptionError`; a duration that is not a finite number > 0, or `stopOn` with
+    `qualityFlags: false`, throws `BaselineRequestError`; both before opening the camera.
+- **What to do with each.** `E_CAPTURE_LOST`, `E_CAPTURE_QUALITY` and `E_CAPTURE` with `stage: 'first-frame'` (no face in
+  time) mean «repeat the baseline with the person», once the cause is fixed; any other `E_CAPTURE` is not the person's
+  (with `'face-model'`, offer a reload). A cut of yours with `signal` rejects with `CaptureAbortedError`
+  (`E_CAPTURE_ABORTED`).
+- **After a cut nothing arrives**: with no Final the Engine stores nothing and closes the open session by itself; no
+  `baseline.computed` comes, and no `session.abandoned` either. Do not wait for either: decide with the rejection.
+
+**Your own criterion: `onQualityFlags` and `signal`.** `stopOn` counts one flag at a time. To cut on something else
+—two flags together, your own times— listen to the changes and abort with your `AbortController`:
+
+```ts runnable quality
+import {
+  createProtocolClient, CaptureAbortedError, CaptureLostError, CaptureQualityError, CaptureStartError, type QualityFlag,
+} from '@neurologyca/capture'
+
+declare const ui: { hint(flags: QualityFlag[]): void; done(): void; repeatBaseline(): void }   // your screens
+
+const client = createProtocolClient({ baseUrl: '/engine', taxonomy: { contextId: 'your_context_id' } })
+const CUT_ON: QualityFlag[] = ['no-face', 'off-center']   // your criterion: either of them…
+const CUT_AFTER_MS = 4_000                                  // …for 4 s in a row
+
+const controller = new AbortController()
+let cut: ReturnType<typeof setTimeout> | null = null
+try {
+  await client.captureBaseline({
+    userId: 'user-7',
+    source: { type: 'webcam' },
+    signal: controller.signal,
+    onQualityFlags: (e) => {
+      ui.hint(e.flags)                                        // the correction message of each raised flag
+      // A gap moves the per-frame flags to e.unevaluated: they leave e.flags, and the count starts again.
+      const bad = e.flags.some((f) => CUT_ON.includes(f))
+      if (bad && cut === null) cut = setTimeout(() => controller.abort(), CUT_AFTER_MS)
+      if (!bad && cut !== null) { clearTimeout(cut); cut = null }
+    },
+  })
+  ui.done()
+} catch (e) {
+  // A cut baseline sends no Final and nothing arrives after it (no baseline.computed): repeat it with the person. So
+  // with no face in time; any other CaptureStartError (the face model did not load, the source) is not the person's.
+  if (e instanceof CaptureAbortedError || e instanceof CaptureLostError || e instanceof CaptureQualityError
+    || (e instanceof CaptureStartError && e.stage === 'first-frame')) ui.repeatBaseline()
+  else throw e
+} finally {
+  if (cut !== null) clearTimeout(cut)
+}
+```
+
+The count lives in your timer, so it goes by wall time; `onQualityFlags` only fires on a change, and a gap moves the
+per-frame flags to `unevaluated`, so a stall clears it as `stopOn` would.
+
 #### Baseline before the capture: `client.openStream`
 
 To have a valid baseline before the protocol, open the enrolment's stream from the baseline screen, before
@@ -1527,7 +1612,9 @@ second one. It works the same whether the baseline is done on the same page just
 moment: what matters is that the stream is open while the baseline is being computed.
 
 ```ts runnable stream
-import { createProtocolClient, BaselineIncompleteError, type ProtocolStreamHandle } from '@neurologyca/capture'
+import {
+  createProtocolClient, BaselineIncompleteError, CaptureLostError, CaptureQualityError, CaptureStartError, type ProtocolStreamHandle,
+} from '@neurologyca/capture'
 
 declare const ui: { goToStudy(): void; repeatBaseline(): void }   // your screens
 
@@ -1578,7 +1665,10 @@ async function baselineScreen(): Promise<'valid' | 'repeat'> {
     const out = await client.captureBaseline({ userId, source: { type: 'webcam' } })
     mine = out.baselineAttemptId?.toLowerCase() ?? null              // absent when the Engine does not send it
   } catch (e) {
-    if (e instanceof BaselineIncompleteError) return 'repeat'        // nothing was computed
+    // Nothing was computed (an incomplete capture), or nothing will be (no face in time, a lost camera, a stopOn cut).
+    // Any other CaptureStartError (the face model did not load, the source) is not solved by repeating with the person.
+    if (e instanceof BaselineIncompleteError || e instanceof CaptureLostError || e instanceof CaptureQualityError
+      || (e instanceof CaptureStartError && e.stage === 'first-frame')) return 'repeat'
     throw e
   }
   const mineInvalid = () => mine !== null && invalid.has(mine)
@@ -1633,17 +1723,18 @@ What the example does, and why:
   resolves, as the example does with its set of ids. It can also **arrive twice** for the same attempt, and it **can be
   lost**: one published while the stream reconnects is not sent again. The `baseline.status` of the reconnection covers
   it, with the id.
-- **`baseline.status` describes the stored baseline, not the last attempt.** An attempt without a face stores nothing
-  (it stays `missing`, or whatever there was), and an `invalid` attempt over a valid baseline still in force leaves
+- **`baseline.status` describes the stored baseline, not the last attempt.** An attempt without a face is stored too, and
+  comes out `invalid` like any other invalid attempt; an `invalid` attempt over a valid baseline still in force leaves
   `valid` with the old id. Without your attempt's id, a `baseline.status` is not its result; with it, it is. The Engine
   reads a stored baseline marked invalid as `invalid` even once it has expired, and any other one not expired as
   `valid`.
 - **A cap on the wait, always.** There are paths on which no `baseline.computed` comes (a session without frames, an
-  attempt left behind, a failure inside the Engine), and against an Engine without these events `openStream` connects
+  attempt left behind, a baseline cut with no Final, a failure inside the Engine), and against an Engine without these events `openStream` connects
   and no `baseline.status` ever arrives: wait with a deadline, and fall back on `getBaselineInfo()`. These events only
   exist where the Engine has deployed them (today, its development environment).
 - **A capture token can do the baseline of its participant**: the `userId` of `captureBaseline` must be the
-  `externalId` of the enrolment the token was issued for, or the Engine answers 403 (`CAPTURE_TOKEN_SCOPE`). The Engine
+  `externalId` of the enrolment the token was issued for, or the Engine answers 403 (`CAPTURE_TOKEN_SCOPE`): `captureBaseline()` rejects at the first
+  attempt with `BaselineRequestError`, and repeating it with the person does not fix it, the `userId` does. The Engine
   limits `/users/{userId}/baseline` per capture (its `captureId`) and minute (20 `POST` and 10 `GET`): renewing the token of the same capture gives no new quota; past them the SDK waits by
   itself, with `transport.rate-limited` (§7.4). Do not call `getBaselineInfo()` more than once every 6 s. A proxy of your
   own must forward `GET /users/{userId}/baseline` too, not only the `POST`: `getBaselineInfo()` is that `GET`, and it
@@ -1689,8 +1780,76 @@ How long a handle lives:
 
 All the options of `createProtocolClient` and of `captureProtocol`, with their defaults, are in
 [`SDK-OPTIONS.md`](SDK-OPTIONS.md). Here, the ones that change a capture's behaviour in a way the table does not
-show: which media was shown, capturing without interpretation, capturing from a file, the throttled tab, what happens
+show: capture quality, which media was shown, capturing without interpretation, capturing from a file, the throttled tab, what happens
 after a failure, long captures, how much was transcribed, a capture token in the browser and reloading the page.
+
+#### Capture quality: `qualityFlags` and `onQualityFlags`
+
+Seven flags, `QUALITY_FLAGS` (`no-face`, `head-pose`, `off-center`, `face-small`, `low-light`, `no-frames`, `hidden`),
+watch every live capture and every baseline, on by default: `qualityFlags` on the client or on a call tunes them or turns
+them off, and `onQualityFlags` on a call hears each change. They are there so you can tell the person what to fix while
+there is still time. They travel nowhere: the Engine receives the same frames with them or without them. The SDK paints
+nothing: the texts are yours, and the table suggests one per flag.
+
+The per-frame flags are read from every frame kodec delivers, also from those a capture does not send:
+
+| Flag | Raised when | Default | Unit | Source | Status | What to tell the person |
+|---|---|---|---|---|---|---|
+| `no-face` | The frame has no face (no landmarks) | — | — | kodec's landmarks | A rule, not a threshold | Keep your face visible, not covered by your hand, your hair or your glasses |
+| `head-pose` | The head is pitched up more than `pitchUpDeg` or down more than `pitchDownDeg`, turned more than `yawDeg` or tilted more than `rollDeg` (a limit per direction, not per sign) | `pitchUpDeg` 10, `pitchDownDeg` 20, `yawDeg` 35, `rollDeg` 20 | degrees, clipped to ±90 | kodec's head pose, the same angles the Engine receives | In kodec's head pose a positive pitch is looking down and a negative one is looking up, so the allowed band is −10° to +20° | Put the camera at eye level and keep a steady posture |
+| `off-center` | The fraction of the face box inside the frame minus a margin per side is below the minimum | margin `offCenterMarginRatio` 0.07, minimum `offCenterMinInsideRatio` 0.80 | fractions of the frame | The box of the landmarks (needs `featuresMeta`); a face half out of the frame counts as off-centre | Ours, and tolerant by default; to be tuned with measurements | Move to the centre of the picture |
+| `face-small` | The height of the face box is below a fraction of the frame's height | `faceSmallMinHeightRatio` 0.15 | fraction of the frame's height | The same box | Provisional | Come closer to the camera |
+| `low-light` | The median light of the face is below `lowLightMinLuma` | none: `null` does not evaluate it | luma, 0-255 | The face's light (`values.faceLuma`), reported by kodec 5.1.0 and later; a frame with no reading is not evaluated | No default threshold until it is measured; you can set one | Light from the front; avoid a window or a lamp behind you |
+| `no-frames` | No frame for more than 3 000 ms of wall time, or kodec reports a stall with no frames, whichever comes first; cleared by the next frame. Not raised with the tab hidden | 3 000 ms | ms | The SDK's own clock and kodec | Fixed | Check the camera |
+| `hidden` | The page is hidden (`document.visibilityState`); cleared when it is visible again | — | — | The browser | Fixed | Come back to this tab |
+
+A strong occlusion ends in `no-face` and a backlight darkens the face (`low-light`): neither is a flag of its own. A
+frame with no face evaluates none of the other per-frame flags; one without `featuresMeta` evaluates neither
+`off-center` nor `face-small`.
+
+- **The event.** `onQualityFlags(e)` is an option of each `captureProtocol` and `captureBaseline` call, not of the
+  client, and it fires only when the raised or unevaluated flags change:
+  `{ flags, raised, cleared, unevaluated, atMs, stepOrder, values }`. `flags` are the raised ones now; `raised` and `cleared`, what this change raised and
+  cleared; `unevaluated`, the per-frame flags that cannot be evaluated now (no frames, no face, no pose, no
+  `featuresMeta`, no face light). `cleared` is only «raised → clear»: a raised flag that can no longer be evaluated
+  moves to `unevaluated`, not to `cleared`. Every list follows the order of `QUALITY_FLAGS`. `atMs` is the wall
+  clock (epoch ms); `stepOrder` is the step of the last frame, `null` outside a step and always in a baseline. An
+  exception thrown by it is swallowed.
+- **`values` is not a continuous stream.** It is the last measure when the change happened: `pitchDeg`, `yawDeg`,
+  `rollDeg`, `insideRatio`, `faceHeightRatio`, `faceLuma`; `null` is not measured. For a live value (a centring
+  guide, say) use the client's `onLive` (the pose, ~30 Hz) and `onLandmarks`; they do not arrive during
+  `captureBaseline`, where `values` is all there is.
+- **Stability.** A per-frame flag is raised once its condition has held for `raiseMs` (500) and cleared once it has been
+  gone for `clearMs` (500), in media time (the frames' `clientTsMs`). It starts unevaluated. The session flags change
+  at once.
+- **Gaps, and the two clocks.** A wall-clock tick every 250 ms watches the frames: after more than `gapMs` (1 000) with
+  none, the per-frame flags move to `unevaluated` at that moment (with their event), and they are evaluated again with
+  the next frames, their count from zero; that time goes to `unevaluatedMs`, and `no-frames` or `hidden` cover it.
+  Media time for the counts, wall time for the gap: a stall or a hidden tab never freezes a `no-face` nor feeds a cut.
+- **The hidden tab.** The browser slows a hidden tab's timers to about one per second: the tick, and the cut of
+  `stopOn: { hidden }`, can come up to ~1 s late, or only when the person comes back. `no-frames` is not raised with
+  the tab hidden, and if it was already raised it stays, but its `stopOn` count pauses while the tab is hidden.
+- **At the close**, `qualityFlags` in `stop()`'s `CaptureOutcome`, in the result of `captureBaseline` and in the
+  `SessionReport`: `{ frames, unevaluatedMs, byFlag, steps }`. `byFlag[flag]` is `{ frames, ms, longestMs }` (frames
+  received while raised, time raised, the longest stretch; media time for the per-frame flags, wall time for
+  `no-frames` and `hidden`), or `null` when the flag was never evaluated (`low-light` without the face's light).
+  `steps` holds the same per step, with its `stepOrder`; a frame outside every step counts only in the totals, and a
+  baseline has `steps: []`. With the flags off, `qualityFlags` is `null`. In a protocol capture they watch until
+  `stop()` or `abort()` stops the camera: the wait for the results and the interpretation after it raises nothing
+  and adds nothing, so `byFlag.hidden` ends there while `SessionReport.hiddenMs` goes on until the session closes.
+- **Configuration.** `qualityFlags: false | { thresholds?, raiseMs?, clearMs?, gapMs? }` on the client and on each
+  call. The call wins key by key, and `thresholds` field by field; `false` on a call turns them off, and an object on a
+  call turns them on even if the client said `false`. Ranges: [`SDK-OPTIONS.md`](SDK-OPTIONS.md) §1.16. A value out of
+  range throws `UnknownOptionError` in `createProtocolClient` and `captureProtocol` and `BaselineRequestError` in
+  `captureBaseline`; an unknown key, `UnknownOptionError`.
+- **Where there are none.** Record mode has no live flags: kodec does not run while recording, and
+  `captureProtocol` rejects `qualityFlags` and `onQualityFlags` there with `UnknownOptionError`. The processor's
+  replay summarises the recording in its `SessionReport.qualityFlags`, with no `onQualityFlags`, without `hidden` or
+  `no-frames` (`null`) and reading the gaps from the frames' own times. A limit of this version: the replay **uses the
+  defaults** and takes no configuration of the flags.
+- **They are not the other «quality».** `quality.warning` (the Engine's stream), `SessionReport.captureQuality`
+  (kodec's fps and discards) and `capture.throttled` (the frame rate falling; only in a protocol) do not change and are
+  not repeated here.
 
 #### Saying which media was shown
 
@@ -2911,7 +3070,7 @@ async function recordAndUpload() {
 - **`classifyMediaError(e, env?)`** translates into codes the names browsers give, taken from their public
   documentation: `'denied'`, `'no-device'`, `'in-use'`, `'constraints'`, plus
   `'insecure-context'` (no secure context or no `navigator.mediaDevices`; the fields you do not pass in `env` are read
-  from the page, one by one), `'no-frames'` (`E_CAPTURE`) and `'recorder-unsupported'` (`E_RECORDER_UNSUPPORTED`: a
+  from the page, one by one), `'no-frames'` (`E_CAPTURE`) and `'camera-lost'` (`E_CAPTURE_LOST`: the camera was lost while the capture was running), `'recorder-unsupported'` (`E_RECORDER_UNSUPPORTED`: a
   browser that would only record WebM). Any other error (a 409, the network) gives `null`. With transcription, camera and
   microphone are a single permission.
 - **`waitForPortraitOrientation({ handheld?, signal? })`** applies the same rule as recording mode (portrait on
@@ -3523,7 +3682,7 @@ same reason with the rest of the data, typed — see its row below).
 | `E_FRAMES_DISCARDED` | `kpi_source=frames_discarded`: The interpretation service threw away all the frames and analysed from aggregates. A 200 response | Almost always the number of landmarks. Check the kodec version: **478** are expected (468 face + 10 iris) and with 468 the Engine answers 202 to everything and the session never closes |
 | `E_STEP_LOST` | A step's `Final` died with no way of knowing whether the server marked it. **It is not retried, on purpose**: a late packet on a session already complete creates a zombie session that makes the pair unusable | The session is lost. Wait for the sweep to free it (**~5 min**, marked `abandoned`) and retry |
 | `E_UPLOAD_FAILED` | A partial batch did not arrive: it exhausted its retries on network failures or 5xx (3 attempts, a 30 s cap; also when every attempt ran past `requestTimeoutMs`), or the server refused it with a 4xx, which is final **on the first attempt** — e.g. a **413** from a proxy whose body cap is smaller than the packet (§2.1, «Where to host the proxy») | The session is left invalid. Retry when the pair is freed |
-| `E_CAPTURE_LOST` | **Only with `{ type: 'webcam' }`**. The **camera's video track ended** (kodec's `track-ended`) with the session alive: camera disconnected or permission withdrawn. With `{ type: 'stream' }` or `{ type: 'video' }` it is not emitted: the track ending is the end of the file, the open step closes normally and what fails is the **next** `start()`, with `SessionInvalidError` (§3.4, «Capturing from a video file», point 6). `recoverable: false`; it carries `stepOrder` if a step was open at that instant and goes without it if not. **It invalidates the session even if no step was open**: a dead track cannot capture the next one — **unless the last step has already closed its gate**: then there is nothing left to lose, it is ignored and only counted in `SessionReport.codecErrors`. An **audio** track that ends does not give it (the biometrics go on; it is counted in `codecErrors`). **Nor while the capture is starting**, until it opens its session in the Engine (first frame and transcription included): the capture does not exist yet, and the startup fails once with `CaptureStartError` (`'source'`/`'error'`); if the SDK opened the microphone of the same device, its audio `track-ended` still warns as `codec.error` and counts | The capture is incomplete: **do not take it as good**. Call `abort()` (it cancels the position when it is safe) and repeat when there is a camera |
+| `E_CAPTURE_LOST` | **In a protocol capture, only with `{ type: 'webcam' }`** (a baseline is different: see below). The **camera's video track ended** (kodec's `track-ended`) with the session alive: camera disconnected or permission withdrawn. With `{ type: 'stream' }` or `{ type: 'video' }` it is not emitted: the track ending is the end of the file, the open step closes normally and what fails is the **next** `start()`, with `SessionInvalidError` (§3.4, «Capturing from a video file», point 6). `recoverable: false`; it carries `stepOrder` if a step was open at that instant and goes without it if not. **It invalidates the session even if no step was open**: a dead track cannot capture the next one — **unless the last step has already closed its gate**: then there is nothing left to lose, it is ignored and only counted in `SessionReport.codecErrors`. An **audio** track that ends does not give it (the biometrics go on; it is counted in `codecErrors`). **Nor while the capture is starting**, until it opens its session in the Engine (first frame and transcription included): the capture does not exist yet, and the startup fails once with `CaptureStartError` (`'source'`/`'error'`); if the SDK opened the microphone of the same device, its audio `track-ended` still warns as `codec.error` and counts. **In a baseline** (`captureBaseline`), with `{ type: 'webcam' }` **and** `{ type: 'stream' }`: if the video track ends (kodec's `track-ended`) or is found `ended` (the SDK reads its state every 250 ms and once more as the window closes: a `track.stop()` of the page fires no event), from the first frame until the window closes, the promise rejects at once with `CaptureLostError` (`detectedBy`) and **the Final is not sent**; a stream ending is no longer the end of the source there (use `{ type: 'video' }` for that). A `muted` track or a live one with no frames does not cut (the `no-frames` flag rises); an audio track that ends does not cut and is counted in `codecErrors`; once the Final is handed over nothing cuts | The capture is incomplete: **do not take it as good**. Call `abort()` (it cancels the position when it is safe) and repeat when there is a camera. In a baseline there is nothing to call: capture it again when there is a camera |
 | `E_RECORDING_LOST` | Recording mode: the recording was lost with the session alive — the camera's **video** track ended (an audio one does not: see `recording.audio-lost` in §7.4), the recorder failed or the device could not store a chunk. `recoverable: false`. It is not emitted when the loss is caused by your own `abort()`. Nothing is delivered. `onError` arrives **when the clean-up starts**, not when it ends: the chunks are deleted afterwards, and when `result` rejects they are already deleted | Call `abort()` (it releases the reservation if there was one) and repeat the recording |
 | `E_PROCESSING` | The Engine reported a processing error over the SSE | The session is invalidated. Partial results are emitted anyway if some attempt managed to complete |
 | `E_RESULTS_TIMEOUT` | `outcomeDeadlineMs` (240 s by default) passed since the last `Final` without a completed attempt appearing. **It is not a loss**: the Engine accepted the capture and is still processing it, and in long captures it is normal (see «Long captures» in §3.4). A capture given up for lost can arrive whole hours later | **Do not recapture**: you would spend another position and the measurement is already in the Engine. Recover it later with `client.retrieveResults(userProtocolId, protocolMechanicId)` —or `admin.getResults` from your backend—, so **store those two ids outside the tab**: without them, closing it does lose the measurement. For long captures, raise `outcomeDeadlineMs` |
@@ -3569,9 +3728,11 @@ really unites them, synchronous or not: they arrive **directly at the caller**, 
 | `StepSequenceError` | `E_STEP_SEQUENCE` | A step out of order |
 | `StepDurationError` | `E_STEP_DURATION` | Only with `stepDurations: 'enforce'` (`SDK-OPTIONS.md` §1.13), live and in recording. A `run({ durationMs })` outside the Engine's `[minTimeSeconds, maxTimeSeconds]` rejects **before opening the step**; an `end()` below the minimum rejects **with the step still open**: call `end()` again when `session.stepTiming().minReached` is `true`. On `end()`, past the maximum it is never an error, only the `step.duration-above-max` warning (with `'enforce'`, a `run({ durationMs })` above the maximum is one, before opening). With a `stream`/`video` source that has already ended it never fires (there is nothing left to wait for). A `run()` that would be rejected anyway (out of order, session closed) gives that error, not this one |
 | `FlowUnsupportedError` | `E_FLOW_UNSUPPORTED` | The mechanic's `flowMode` is not supported |
-| `EmptyStepError` | `E_EMPTY_STEP` | A step closed without a single frame |
-| `CaptureStartError` | `E_CAPTURE` | The camera was granted but kodec produced no usable frame. That is how it is told apart from a denied `getUserMedia`, which arrives as the browser's `DOMException`. With `{ type: 'video', el }` it throws **in less than a second** if the `<video>` is still paused, or has already ended, and says so: start it with `play()` **inside `onStarted`**. It always carries `stage` and `reason`: `'face-model'` (`'timeout'`: `startup.timeouts.vision.totalMs` ran out; `'error'`: the load failed), `'first-frame'` (`'timeout'`: 15 s with no frame) or `'source'` (`'paused'` or `'metadata'`: the `<video>`; `'error'`: kodec refused to start with that source, for example without a video track, or the source had already ended: a `stream` whose video track was stopped or whose device went away, or a `<video>` that has ended, fails before loading anything with «the capture source has already ended: pass a live stream or a video that is still playing»; a webcam whose picture stops while the capture is starting, before it opens its session in the Engine (also with a first frame already seen, or while transcription starts, without waiting for the speech model to finish loading), fails with «the camera stopped sending video while the capture was starting: check that no other app is using it and try again», with no `E_CAPTURE_LOST` and no `invalidated` (in a baseline, a camera lost while the first frame is already awaited runs out that wait); the SDK never stops the tracks of a stream you pass, so a live one works for one capture after another), and `userMessage`, the message for the person (§3.6) |
-| `CaptureAbortedError` | `E_CAPTURE_ABORTED` | You cancelled the startup with `signal` (§3.6). `stage` says where it was and `userMessage` carries the `capture.aborted` message. It is not a camera failure: `classifyMediaError` gives `null` |
+| `EmptyStepError` | `E_EMPTY_STEP` | A step closed without a single frame. Almost unreachable in a baseline: its frames without a face are sent, and the Engine judges the attempt (`invalid`) |
+| `CaptureStartError` | `E_CAPTURE` | The camera was granted but kodec produced no usable frame. That is how it is told apart from a denied `getUserMedia`, which arrives as the browser's `DOMException`. With `{ type: 'video', el }` it throws **in less than a second** if the `<video>` is still paused, or has already ended, and says so: start it with `play()` **inside `onStarted`**. It always carries `stage` and `reason`: `'face-model'` (`'timeout'`: `startup.timeouts.vision.totalMs` ran out; `'error'`: the load failed), `'first-frame'` (`'timeout'`: 15 s with no frame) or `'source'` (`'paused'` or `'metadata'`: the `<video>`; `'error'`: kodec refused to start with that source, for example without a video track, or the source had already ended: a `stream` whose video track was stopped or whose device went away, or a `<video>` that has ended, fails before loading anything with «the capture source has already ended: pass a live stream or a video that is still playing»; a webcam whose picture stops while the capture is starting, before it opens its session in the Engine (also with a first frame already seen, or while transcription starts, without waiting for the speech model to finish loading), fails with «the camera stopped sending video while the capture was starting: check that no other app is using it and try again», with no `E_CAPTURE_LOST` and no `invalidated` (in a baseline, with a webcam or a stream, a video track that ends before the first frame fails at once, `'source'`/`'error'`, without waiting out the first-frame wait: with a webcam with this same error, with a stream with «the capture source has already ended: pass a live stream or a video that is still playing»); the SDK never stops the tracks of a stream you pass, so a live one works for one capture after another), and `userMessage`, the message for the person (§3.6) |
+| `CaptureAbortedError` | `E_CAPTURE_ABORTED` | You cancelled the capture with `signal` (§3.6), at startup or, in a baseline, while it was running. `stage` says where it was and `userMessage` carries the `capture.aborted` message. It is not a camera failure: `classifyMediaError` gives `null` |
+| `CaptureLostError` | `E_CAPTURE_LOST` | The camera was lost while the capture was running: `detectedBy` is `'track-ended'` (its video track ended) or `'track-state'` (its state says the picture stopped). `classifyMediaError` gives `'camera-lost'`. It has no `messageKey` or `userMessage`: what the person reads is yours |
+| `CaptureQualityError` | `E_CAPTURE_QUALITY` | The capture was cut because a quality flag stayed raised, as you asked with `stopOn`: `flag` says which and `ms` for how long. It is not a camera failure: `classifyMediaError` gives `null`. It has no `messageKey` or `userMessage` |
 | `UnknownOptionError` | `E_UNKNOWN_OPTION` | `createProtocolClient` or `createRecordingClient` received a key they do not have (it throws when the client is built; if it belongs to each capture, like `signal`, the message says it goes in `captureProtocol`), or `captureProtocol` received an option it does not have, **or an option it does have with an invalid value**: a `captureId` that is not a uuid, a `durationMs` out of range. It throws **before** touching the camera, the SSE or the network. If the option belongs to the client —`fps`, `batchMs`, `transcribe`…—, the message says it goes in `createProtocolClient`. Also `step(n).start()` and `step(n).run()`: `start()` throws on the spot, `run()` rejects. A `mediaId` there says it is called `mediaPid` |
 | `MediaUnknownError` | `E_MEDIA_UNKNOWN` | The `mediaPid` of `step(n).start()`/`run()` is not that step's (neither from its `media[]` nor from its `phases[]`), or is not a text. It throws **before** moving anything: the step stays open to a correct `start()`. The message carries the pids it would have accepted. It also arrives at `end()` if the Engine itself rejects the pid with a 400 `KPN-EMO-MEDIA` —the plan and its catalogue do not match—, instead of an `E_UPLOAD_FAILED` with no clue. ⚠️ **That second case cannot be recovered**: the step is already closed and cannot be reopened, and the session is left invalid. Do `abort()` and repeat the capture. See §3.4, «Saying which media was shown» |
 | `SessionInvalidError` | `E_SESSION_INVALID` | You asked to open a step (`step(n).start()`/`run()`) on a session that already failed: a 400 the Engine rejected, a conflict, a lost or failed upload, the lost camera (`E_CAPTURE_LOST`) or a `stream`/`video` source that has already ended (the file ran out: there is nothing more to capture). Opening it would send frames the Engine cannot complete and, on the last step, a `Final` that would bill. It throws **before** moving anything. The message names the original cause. The way out is `abort()`: until then this pair stays locked on this page |
@@ -3580,12 +3741,12 @@ really unites them, synchronous or not: they arrive **directly at the caller**, 
 | `StorageFullError` | `E_STORAGE_FULL` | Recording mode: the device has no room in IndexedDB. Free space and repeat |
 | `CaptureIdInUseError` | `E_CAPTURE_ID_IN_USE` | Recording mode: you passed a `captureId` that already has a recording (or chunks of one) stored in this browser, uploaded or not. It is refused **before** asking for the camera (no permission, no preview, no request to rotate the phone) and before reserving anything, and without touching what is stored, because recording over it would mix the two. Use a new `captureId`. If `listPendingRecordings()` returns that capture, upload it or call its `release()` to discard the local copy (`abandonUpload` touches nothing local). Stray chunks with no recording expire after 72 hours |
 | `AnalysisFailedError` | `E_ANALYSIS_FAILED` | `client.analyze()` received a failed analysis. It carries `raw` with the whole response |
-| `BaselineRequestError` | `E_BASELINE_REQUEST` | Thrown by `client.captureBaseline()`, never by `captureProtocol`. **Before** opening the camera: a `durationMs` outside `[1 000, 60 000]` or that is not an integer, or an empty `userId`. **During** the upload, the server rejects it for reasons that are not all the same — some fail at the first attempt because they are deterministic (a `userId` that does not exist in this tenant, almost always an internal id where the `external_id` belonged, the same value that is sent as `user` in `POST /user-protocols`; empty frames or a malformed `kpnfile`; the catalogue with no baseline protocol configured), others only after exhausting their retries (a 5xx or a transient network failure). A **second** `client.captureBaseline()` for the **same `userId`** while the first is still in flight on this page also throws this: the server resolves the open baseline capture by `app_user` alone, so two at once get mixed into a single session |
+| `BaselineRequestError` | `E_BASELINE_REQUEST` | Thrown by `client.captureBaseline()`, never by `captureProtocol`. **Before** opening the camera: a `durationMs` outside `[1 000, 60 000]` or that is not an integer, a `stopOn` duration that is not a finite number > 0 or a `stopOn` with `qualityFlags: false`, or an empty `userId`. **During** the upload, the server rejects it for reasons that are not all the same — some fail at the first attempt because they are deterministic (a `userId` that does not exist in this tenant, almost always an internal id where the `external_id` belonged, the same value that is sent as `user` in `POST /user-protocols`; empty frames or a malformed `kpnfile`; the catalogue with no baseline protocol configured), others only after exhausting their retries (a 5xx or a transient network failure). A **second** `client.captureBaseline()` for the **same `userId`** while the first is still in flight on this page also throws this: the server resolves the open baseline capture by `app_user` alone, so two at once get mixed into a single session |
 | `BaselineIncompleteError` | `E_BASELINE_INCOMPLETE` | **Every request went well and still there is no baseline.** The Engine only computes it if it received the whole sequence of packets; if one is missing it answers `202` anyway and computes nothing. The `Final` reports it and this is thrown instead of resolving as if it had gone well. `missingOrders` carries the `order`s that did not arrive, or `null` when the one that detects the gap is the SDK itself —it compares the packets it sent against those the Engine says it expects, which is a case the Engine **cannot** see because it deduces the total from the highest `order` received—. **No retry is possible:** the frames are no longer in memory, the whole capture has to be repeated. `baselineAttemptId` carries the attempt's id, absent when the Engine did not send it |
 | `StreamInUseError` | `E_STREAM_IN_USE` | Thrown by `client.openStream()`, synchronously, while a capture of that `userProtocolId` uses this client's stream of it: a handle with a capture listening on it, a capture with its own stream, or the connection of a closed handle still kept for its capture. Call it again once that capture ends (§3.3, «Baseline before the capture») |
 
 ⚠️ **`AnalysisFailedError` is not the only exception of `client.analyze()` — there are another
-TWO, and neither of them extends `ProtocolUsageError`** (unlike the twenty-one above):
+TWO, and neither of them extends `ProtocolUsageError`** (unlike the twenty-three above):
 
 | Class | `code` | When |
 |---|---|---|
@@ -3798,7 +3959,8 @@ warning that is not documented is a warning nobody looks at. Two things about ho
 | `code` | What it is telling you |
 |---|---|
 | `frames.landmarkCount` | Frames arrived with a number of landmarks different from the expected one |
-| `frames.noPose` | Frames were discarded for coming without `headPose` |
+| `frames.noPose` | In the baseline, frames with a face were sent without `headPose`; in a capture, frames were discarded for coming without it |
+| `frames.malformed` | Baseline frames were not sent: their landmarks and blendshapes were neither a face (478 and 52) nor no face (both empty) — one empty and the other not, or a wrong count such as 468 + 52 |
 | `frames.noFeaturesMeta` | Frames from kodec arrived without `featuresMeta` (the block that says how to read the landmarks). **They are not discarded** — the Engine accepts them with 202 —, but without that block it cannot compute `arousal`, and the analysis fails four steps later, at `/analyze`. When it happens, the whole of step 1 fails almost always |
 | `backpressure` | Frames were thrown out of the buffer: sending does not keep pace with the capture |
 | `step.duration-below-min` | With `stepDurations: 'warn'` (the default). The step lasted less than the Engine's `minTimeSeconds` (with 250 ms of tolerance): an early `end()`, or a short `run({ durationMs })`. The step closed anyway; the data of a step that is too short reaches the interpretation service. It carries `stepOrder`. With `'enforce'` it is the `E_STEP_DURATION` error (§7.2) |

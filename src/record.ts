@@ -53,6 +53,12 @@ export type {
 
 export type { HciMeans } from './types'
 export type { CaptureSource } from './frameSource'
+
+
+export type { QualityFlagsEvent, QualitySummary, QualityFlagSummary, QualityStepSummary } from './quality/monitor'
+export type { QualityFlagsConfig, QualityFlagsOption } from './quality/config'
+export { QUALITY_FLAGS } from './quality/flags'
+export type { QualityFlag, QualityThresholds, QualityValues } from './quality/flags'
 export type { TranscribeConfig } from './stt'
 export type { SttBlocker } from './kodecStt'
 

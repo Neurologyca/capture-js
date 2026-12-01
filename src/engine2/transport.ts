@@ -432,7 +432,8 @@ export class Engine2Transport {
   
   
   private warnLandmarkCount(frames: BackendFrame[], route: 'protocol' | 'baseline', stepOrder?: number): void {
-    const n = frames[0]?.landmarks?.length
+    
+    const n = frames.find((f) => (f.landmarks?.length ?? 0) > 0)?.landmarks.length
     if (n != null && n !== EXPECTED_LANDMARKS && !this.warnedLandmarksRoutes.has(route)) {
       this.warnedLandmarksRoutes.add(route)
       this.opts.onWarning?.({
@@ -771,6 +772,9 @@ export class Engine2Transport {
     withoutFeaturesMeta?: number
     
     
+    withoutFace?: number
+    
+    
     
     
     packetsReceived?: number
@@ -824,6 +828,7 @@ export class Engine2Transport {
           ok: true,
           received: typeof payload?.framesReceived === 'number' ? payload.framesReceived : undefined,
           withoutFeaturesMeta: typeof payload?.framesWithoutFeaturesMeta === 'number' ? payload.framesWithoutFeaturesMeta : undefined,
+          withoutFace: typeof payload?.framesWithoutFace === 'number' ? payload.framesWithoutFace : undefined,
           packetsReceived: typeof payload?.packetsReceived === 'number' ? payload.packetsReceived : undefined,
           packetsExpected: typeof payload?.packetsExpected === 'number' ? payload.packetsExpected : undefined,
           missingOrders: Array.isArray(missing) && missing.every((o) => typeof o === 'number')

@@ -1,6 +1,6 @@
 {
   "name": "@neurologyca/capture",
-  "version": "0.48.0-rc.0",
+  "version": "0.49.0-rc.0",
   "description": "Embeddable webcam capture SDK for the Neurologyca Engine (headless core).",
   "license": "SEE LICENSE IN LICENSE",
   "author": {
@@ -118,7 +118,7 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "@neurologyca/kodec": "5.0.2"
+    "@neurologyca/kodec": "5.1.0"
   },
   "devDependencies": {
     "fake-indexeddb": "^6.2.5",

@@ -8,6 +8,7 @@ import type { Kodec } from '@neurologyca/kodec'
 import type { BackendFrame, ChannelSelection, FrameGaze, LiveSignals } from './types'
 import type { GazeTracker } from './gaze/gazeTracker'
 import type { FrameSourceCallbacks } from './frameSource'
+import { readFaceLuma } from './quality/faceLuma'
 
 
 
@@ -191,7 +192,8 @@ export function wireKodecFrames(kodec: Kodec, cb: FrameSourceCallbacks, opts: Ko
       if (opts.channels?.hands && packet.models?.hands) frame.hands = packet.hands
       if (opts.channels?.body && packet.models?.body) frame.body = packet.body
     }
-    cb.onFrame(frame)
+    
+    cb.onFrame(frame, { faceLuma: readFaceLuma(lm) })
     cb.onLandmarks?.(lm)  
   })
   

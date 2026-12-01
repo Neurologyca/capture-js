@@ -25,8 +25,8 @@ a cero — es dejar que decida el valor por defecto, que a veces es de kodec y n
 
 ## 1 · `ProtocolClientConfig` — el cliente
 
-`createProtocolClient(config)`. La interfaz declara **39 campos públicos**. La cuenta ya incluye
-el modo grabación (§1.10: tres públicos, `mode`, `onRecording` y `recording`), `stepDurations` (§1.13), `keepPrepared` (§1.14) y las dos del arranque, `startup` y `onStartupStage` (§7.2).
+`createProtocolClient(config)`. La interfaz declara **40 campos públicos**. La cuenta ya incluye
+el modo grabación (§1.10: tres públicos, `mode`, `onRecording` y `recording`), `stepDurations` (§1.13), `keepPrepared` (§1.14), `qualityFlags` (§1.16) y las dos del arranque, `startup` y `onStartupStage` (§7.2).
 Una clave que no es ninguna de ellas lanza `E_UNKNOWN_OPTION` al construir el cliente, igual que en
 `createRecordingClient`; si es una opción de cada captura (`signal`, `captureId`…), el mensaje dice que va en
 `captureProtocol`.
@@ -164,9 +164,9 @@ vivo y `onStartupStage`, que vale también en grabación) y `onRecording`, que s
 | `onWarning` | Avisos | **No es ruido.** Los que más dicen están listados en [`INTEGRATION.es.md` §7.4](INTEGRATION.es.md#74--avisos) |
 | `onError` | Fallos de tubería | `{ code, message, recoverable, stepOrder? }`. Los errores de **uso** no llegan por aquí: llegan directamente a quien los provocó, no siempre de forma síncrona (INTEGRATION.es.md §7.2). `E_CONFLICT` lleva además `reason` y `conflict` (los motivos del 409, tipados en `CONFLICT_REASONS` — `INTEGRATION.es.md` §7.3) |
 | `onTranscript` | Por cada trozo de habla | `{ startMs, endMs, spokenMs, text, stepOrder, items? }`. El texto **no sale del dispositivo** por este canal. Cada elemento de `items` lleva el `closedBy` de kodec (`'silence'`, `'max-length'` o `'flush'`; `null` si no lo dio) y su `retried` (`true` si kodec rescató ese texto reintentando por mitades un corte de baja confianza; `null` si no lo dijo — kodec anterior a 4.1.3). ⚠️ `stepOrder` es el step cuyo `Final` **entregó** el trozo, no aquel en que se dijo: la cola de un step llega en el siguiente, **aunque ese siguiente no transcriba** (`transcribeSteps` lo excluyó) — para reatribuirla usa el `startMs`/`endMs` de cada elemento, nunca `stepOrder`. Cada elemento lleva también `silero: SttSileroMeasure \| null`, la medida del VAD Silero sobre ese enunciado (ventanas, ratio, media, máximo y si lo aceptó), o `{ error }` si la inferencia de Silero falló; `null` si kodec no la dio |
-| `onLive` | ~30 Hz | Sólo la pose de la cabeza. Barato |
+| `onLive` | ~30 Hz | Sólo la pose de la cabeza. Barato. No durante `captureBaseline` |
 | `onSignals` | ~30 Hz | El paquete de kodec **entero** (pulso, audio, manos, cuerpo, gamma, cara), para pintar. **No viaja al Engine** |
-| `onLandmarks` | ~30 Hz | 478 landmarks + 52 blendshapes por fotograma, para pintar una malla. El más caro de los tres si repintas en cada uno |
+| `onLandmarks` | ~30 Hz | 478 landmarks + 52 blendshapes por fotograma, para pintar una malla. El más caro de los tres si repintas en cada uno. No durante `captureBaseline` |
 | `onCodecEvent` | Eventos de ciclo de vida de kodec | **Un canal, no dieciséis callbacks.** `FORWARDED_CODEC_EVENTS` (exportado como **valor**, para que puedas ramificar sin copiar una lista que caduca) lleva hoy **16 nombres**, entre ellos `load-stage` (cada cambio en las etapas de una carga de kodec: lo mismo que el SDK convierte en las sub-etapas del arranque, §7.2). `packet` y `landmarks` **no** están: van a 30 Hz y tienen canal propio |
 | `onReport` | **Exactamente una vez** por captura | El `SessionReport`. **No forma parte del POST.** Es la única telemetría que tienes cuando algo va mal. Lleva `hiddenMs` (ms con la página oculta mientras la sesión estaba abierta; `null` sin `document`), y `cancel` —el resultado de `cancelSession`— puede venir lleno tras un `stop()` en una sesión inválida, que cancela cuando es seguro en vez de lanzar `PlanIncompleteError` |
 | `onStartupStage` | En cada cambio de una etapa del arranque | Un `StartupStageEvent` con la etapa, su estado y una frase lista para la persona (`userMessage`). También en grabación y en `captureBaseline`. Si lanza, se ignora. Ver §7.2 |
@@ -430,6 +430,49 @@ Devuelve un `ProtocolStreamHandle`: `userProtocolId`, `closed` y `close()` (idem
 asignación usa el stream que este cliente tiene de ella, `openStream` lanza `StreamInUseError` (`E_STREAM_IN_USE`);
 también lanza si se llama desde dentro de un `onClose('replaced')` de la misma asignación.
 
+### 1.16 · `qualityFlags` — la calidad de captura
+
+Los siete flags de calidad de captura, qué significan, qué decirle a la persona en cada uno y cómo se comportan
+(estabilidad, huecos, la pestaña oculta, el resumen al cerrar) están en [`INTEGRATION.es.md`](INTEGRATION.es.md) §3.4,
+«Calidad de captura»; cómo uno corta un baseline, en la §3.3. Aquí, las opciones y sus rangos.
+
+| Opción | Tipo | Por defecto | Qué hace y qué cuesta |
+|---|---|---|---|
+| `qualityFlags` | `false \| QualityFlagsConfig` | **activos, con sus valores por defecto** | Los flags de calidad de captura, sobre cada `captureProtocol` y `captureBaseline` de este cliente: `QUALITY_FLAGS` los lista (`'no-face'`, `'head-pose'`, `'off-center'`, `'face-small'`, `'low-light'`, `'no-frames'`, `'hidden'`). `false` los apaga; `{ thresholds?, raiseMs?, clearMs?, gapMs? }` los ajusta (`raiseMs` y `clearMs` **500**, `gapMs` **1 000**). El `qualityFlags` de una llamada manda sobre este, clave a clave. Un valor fuera de rango o una clave desconocida lanza `UnknownOptionError` al construir el cliente. **Solo en vivo**: con `mode: 'record'` el aviso `recording.option-ignored` dice que `captureBaseline` lo sigue leyendo, y `createRecordingClient` no lo tiene. Cada captura toma además `onQualityFlags` y `qualityFlags` (§3) |
+
+El mismo `qualityFlags` va en cada llamada a `captureProtocol` y `captureBaseline`: la llamada gana clave a clave y
+`thresholds` campo a campo; `false` en la llamada apaga los flags para ella, y un objeto los enciende aunque el cliente
+dijera `false`. Fuera de rango lanza `UnknownOptionError` en `createProtocolClient` y `captureProtocol`, y
+`BaselineRequestError` en `captureBaseline`, siempre antes de abrir la cámara.
+
+| Clave | Por defecto | Rango | Unidad | Flag | Estado |
+|---|---|---|---|---|---|
+| `raiseMs` | 500 | ≥ 0 | ms de tiempo de medio | cada flag por frame | — |
+| `clearMs` | 500 | ≥ 0 | ms de tiempo de medio | cada flag por frame | — |
+| `gapMs` | 1 000 | > 0 | ms de tiempo de pared | cada flag por frame | — |
+| `thresholds.pitchUpDeg` | 10 | (0, 90] | grados | `head-pose` | Mirar arriba (pitch negativo); en la pose de la cabeza de kodec un pitch positivo es mirar abajo |
+| `thresholds.pitchDownDeg` | 20 | (0, 90] | grados | `head-pose` | Mirar abajo (pitch positivo) |
+| `thresholds.yawDeg` | 35 | (0, 90] | grados | `head-pose` | Propuesto |
+| `thresholds.rollDeg` | 20 | (0, 90] | grados | `head-pose` | Propuesto |
+| `thresholds.offCenterMarginRatio` | 0,07 | [0, 0,5) | fracción del encuadre, por lado | `off-center` | Nuestro, tolerante |
+| `thresholds.offCenterMinInsideRatio` | 0,80 | (0, 1] | fracción de la caja de la cara | `off-center` | Nuestro, tolerante |
+| `thresholds.faceSmallMinHeightRatio` | 0,15 | (0, 1] | fracción de la altura del encuadre | `face-small` | Provisional |
+| `thresholds.lowLightMinLuma` | `null` | (0, 255] o `null` | luma 0-255 | `low-light` | Sin valor por defecto hasta medirlo: `null` no lo evalúa, y sin la luz de la cara de kodec nunca se evalúa |
+
+`no-frames` (más de 3 000 ms sin frame, o el parón de kodec) y `hidden` no tienen nada que ajustar.
+
+Las opciones de cada llamada que lo acompañan:
+
+| Opción | De | Qué hace |
+|---|---|---|
+| `onQualityFlags` | `captureProtocol`, `captureBaseline` | `(e: QualityFlagsEvent) => void`, en cada cambio de los flags levantados o no evaluados; una excepción que lance se traga |
+| `stopOn` | solo `captureBaseline` | `StopOnConfig`, `{ [flag]: ms }`: corta el baseline con `CaptureQualityError` cuando un flag lleva ese tiempo levantado. Apagado por defecto. Un flag desconocido lanza `UnknownOptionError`; una duración que no es un número finito > 0, o `stopOn` con `qualityFlags: false`, `BaselineRequestError` |
+
+**El modo grabación y el replay.** `createRecordingClient` no tiene la opción, y `captureProtocol` en `mode: 'record'`
+rechaza `qualityFlags` y `onQualityFlags` con `UnknownOptionError`. El replay del procesador resume la grabación en
+`SessionReport.qualityFlags` con los valores por defecto: `ReplayConfig` no admite configuración de los flags en esta
+versión.
+
 ---
 
 ## 2 · `TenantConfig` — el `neuro.config.json`
@@ -479,7 +522,7 @@ credenciales viven en el entorno de tu backend y sólo ahí.
 
 ## 3 · `CaptureProtocolOpts` — una captura
 
-`client.captureProtocol(opts)`. Diecisiete campos. **Cualquier otro
+`client.captureProtocol(opts)`. Diecinueve campos. **Cualquier otro
 lanza `UnknownOptionError` antes de tocar la cámara**, y si la opción es del cliente dice que va en
 `createProtocolClient`. Un valor `undefined` no cuenta como opción.
 
@@ -511,6 +554,8 @@ canvas y la captura puede caer a ~1 frame/s. Mantén la pestaña visible.
 | `gaze` | `GazeTracker` | ausente | El eyetracker, de `createGazeTracker()`. Con él, cada frame de kodec pasa por el eyetracker y, una vez calibrado, viaja con su bloque `gaze` (la mirada y dónde está el estímulo, en % de la ventana); sin él la captura no cambia. La calibración y los recalibrados los pide la app y los dibuja ella: §3.2. **Sólo en vivo**: en `mode: 'record'` lanza `UnknownOptionError` |
 | `signal` | `AbortSignal` | ausente | Cancela el arranque. Abortado antes de que `captureProtocol` resuelva, rechaza con `CaptureAbortedError` (`E_CAPTURE_ABORTED`; su `stage` dice dónde estaba) tras soltar lo abierto: la cámara, el micrófono, el hueco del par y, si ya se había llamado a `/context`, la sesión del Engine (el SDK espera a que esa llamada acabe y la cancela). Abortado después, no hace nada: termina con `abort()` o `stop()` del handle. En grabación, igual hasta que `captureProtocol` resuelve. En `captureBaseline` vale hasta que el último paquete sale hacia el Engine. Ver §7.2 |
 | `transcribe` | `false` | la del cliente | Esta captura **sin micrófono ni transcripción**, en un cliente que transcribe: la salida «seguir sin voz» sin crear otro cliente. **Sólo cabe `false`**: la transcripción se configura en el cliente (`createProtocolClient({ transcribe })`), y cualquier otro valor (`true`, un objeto, `null`, una cadena, `0`) rechaza con `UnknownOptionError` (`E_UNKNOWN_OPTION`) antes de tocar nada. Con `false` no se pide el micrófono, no se transcribe nada, el informe del arranque dice `transcription: 'not-requested'` y no salen para esta captura ni los avisos de `transcribeSteps` del cliente ni `transcription.off-on-voice-step`; los steps de voz llegan al Engine sin transcripción. Lo preparado con `prepare()`: la cara se adopta como siempre y la voz se suelta en cuanto el arranque adopta la cara (`prepared.speech: 'unused'`); no cuenta como fallo de la preparación. Una vez que una captura arrancó con lo preparado, ya no está: su cierre suelta la voz, así que tras un fallo de `first-frame` («no se ve la cara») un reintento vuelve a cargar la voz; `transcribe: false` sigue siendo la salida para no esperarla (la cara se carga otra vez, de la caché del navegador). **Sólo en vivo**: en `mode: 'record'` lanza `UnknownOptionError`, y `createRecordingClient` no la conoce |
+| `qualityFlags` | `false \| QualityFlagsConfig` | el del cliente | Los flags de calidad de esta captura: manda sobre el del cliente clave a clave, y `thresholds` campo a campo; `false` los apaga para esta captura. Un valor fuera de rango o una clave desconocida lanza `UnknownOptionError` antes de tocar nada. **Solo en vivo**: en `mode: 'record'` lanza `UnknownOptionError`. Ver §1.16 |
+| `onQualityFlags` | `(e: QualityFlagsEvent) => void` | ausente | Cada cambio de los flags de calidad levantados o no evaluados de esta captura, con `stepOrder` y los últimos `values` (`INTEGRATION.es.md` §3.4, «Calidad de captura»). Una excepción que lance se traga. **Solo en vivo**: en `mode: 'record'` lanza `UnknownOptionError` |
 
 ---
 
@@ -1041,7 +1086,7 @@ Todo lo que está apagado por defecto en este SDK, y por qué:
 
 ## 9 · Cómo se cuentan los campos
 
-- **Los recuentos** (39 campos públicos del cliente, 11 de `ReplayConfig` y 7 de `ReplayInput`, 14 callbacks, 5 de `OpenStreamOptions`, 16 eventos reenviados, 13 campos de `TranscribeConfig`, 7 de `KodecTuning`, 9 fragmentos prohibidos) están
+- **Los recuentos** (40 campos públicos del cliente, 11 de `ReplayConfig` y 7 de `ReplayInput`, 14 callbacks, 5 de `OpenStreamOptions`, 16 eventos reenviados, 13 campos de `TranscribeConfig`, 7 de `KodecTuning`, 9 fragmentos prohibidos) están
   contados sobre la **estructura** de los tipos públicos —los campos de cada interfaz, los elementos de cada lista—.
 - **Las cifras de fps** (un móvil Android de gama alta, un portátil con GPU integrada AMD) son rangos de sesiones reales, no garantías: mide en tus
   dispositivos.

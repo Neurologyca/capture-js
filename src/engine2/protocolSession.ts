@@ -1,5 +1,9 @@
 /* SPDX-License-Identifier: LicenseRef-Neurologyca-SDK-1.0 */
 import { KodecFrameSource, WEBCAM_ENDED_AT_START, isKodecReloadStall, isSdkRaisedCodecError, sttCutReason, type CaptureSource, type FrameSource, type FrameSourceCallbacks, type KodecTuning, type ModelSelection, type SourceOpts } from '../frameSource'
+import { trackKind } from './trackKind'
+import type { FrameExtras } from '../quality/faceLuma'
+import { resolveQualityConfig, type QualityFlagsOption, type ResolvedQualityConfig } from '../quality/config'
+import { QualityMonitor, type QualityFlagsEvent, type QualitySummary } from '../quality/monitor'
 import { canTranscribe, learnedState, tolerableStallMs, VERSION as KODEC_VERSION } from '@neurologyca/kodec'
 import { FrameClockMeter } from '../frameClockMeter'
 
@@ -48,7 +52,7 @@ import { OUTCOME_DEADLINE_MS } from './clientBasics'
 import {
   CadenceError, CaptureStartError, EmptyStepError, FlowUnsupportedError, PlanIncompleteError,
   SessionDirtyError, StepSequenceError, MediaUnknownError, SessionInvalidError, protocolError, PositionBusyError,
-  OwnAttemptProcessingError, CaptureAbortedError,
+  OwnAttemptProcessingError, CaptureAbortedError, UnknownOptionError,
 } from './errors'
 import { boundTranscriptionGate } from '../startup/gate'
 import { makeKodecProbe } from './startupKodecProbe'
@@ -246,6 +250,9 @@ export interface CaptureOutcome {
    *  arrived. With `interpretation: 'stream'` it is `null` (it arrives later, in `onInterpretationDetails`) unless the
    *  `/analyze` fallback delivered. An index inside it: `readScoreIndex(outcome.structured)`. */
   structured: unknown
+  /** The quality flags of the whole capture, with one entry in `steps` per step that received frames; the same summary
+   *  the `SessionReport` carries. `null` with `qualityFlags: false`. */
+  qualityFlags: QualitySummary | null
 }
 
 export interface ProtocolSessionHandle {
@@ -375,6 +382,12 @@ export interface CaptureProtocolOpts {
    * recording rejects it.
    */
   transcribe?: false
+  /** The quality flags of this capture; overrides the client's, key by key. `false` turns them off. They never cut the
+   *  capture and never travel to the Engine. Live captures only: a recording rejects it. */
+  qualityFlags?: QualityFlagsOption
+  /** Fired when the set of raised or unevaluated quality flags changes; `stepOrder` is the step open at that moment, or
+   *  `null` outside steps. If it throws, it is ignored. Live captures only: a recording rejects it. */
+  onQualityFlags?: (e: QualityFlagsEvent) => void
 }
 
 
@@ -468,6 +481,13 @@ export interface SessionDeps {
   
   /** @internal */ _windowsNow?: () => number
   /** @internal */ _firstFrameTimeoutMs?: number
+  
+  qualityFlags?: QualityFlagsOption
+  
+  
+  /** @internal */ _qualityMode?: 'live' | 'replay'
+  
+  /** @internal */ _qualityTimer?: (fn: () => void, ms: number) => () => void
   
   
   
@@ -581,6 +601,8 @@ const BLIND_INTERPRETATION_WAIT_MS = 120_000
 
 const FIRST_FRAME_TIMEOUT_MS = 15_000
 
+const QUALITY_TICK_MS = 250
+
 
 
 const LOAN_SETTLE_CAP_MS = 1_000
@@ -620,12 +642,15 @@ function captureConfig(deps: SessionDeps, opts: CaptureProtocolOpts): SessionDep
 
 export async function createProtocolSession(clientDeps: SessionDeps, opts: CaptureProtocolOpts): Promise<ProtocolSessionHandle> {
   const deps = captureConfig(clientDeps, opts)
+  let quality: ResolvedQualityConfig | null
   
   
   
   try {
     assertCaptureIdOption(opts.captureId, 'captureProtocol')
     assertDiscardPendingOption(opts.discardPending, 'captureProtocol')
+    
+    quality = resolveQualityConfig(deps.qualityFlags, opts.qualityFlags, 'captureProtocol', (m) => new UnknownOptionError(m))
   } catch (e) {
     try { deps.prepared?.giveBack({ faceConsumed: false }) } catch {   }
     throw e
@@ -650,7 +675,7 @@ export async function createProtocolSession(clientDeps: SessionDeps, opts: Captu
   const speechAdoptable = !!deps.transcribe && deps.makeStt === undefined
   const lease = deps.prepared ? new SessionLoan({ loan: deps.prepared, run, speechAdoptable }) : null
   try {
-    return await openProtocolSession(deps, opts, run, lease)
+    return await openProtocolSession(deps, opts, run, lease, quality)
   } catch (e) {
     
     lease?.failed()
@@ -660,7 +685,9 @@ export async function createProtocolSession(clientDeps: SessionDeps, opts: Captu
   }
 }
 
-async function openProtocolSession(deps: SessionDeps, opts: CaptureProtocolOpts, run: StartupRun | null, lease: SessionLoan | null): Promise<ProtocolSessionHandle> {
+async function openProtocolSession(
+  deps: SessionDeps, opts: CaptureProtocolOpts, run: StartupRun | null, lease: SessionLoan | null, quality: ResolvedQualityConfig | null,
+): Promise<ProtocolSessionHandle> {
   const { transport: t } = deps
   const up = opts.userProtocolId
   const pm = opts.protocolMechanicId
@@ -982,7 +1009,8 @@ async function openProtocolSession(deps: SessionDeps, opts: CaptureProtocolOpts,
   
   if (signal?.aborted) throw new CaptureAbortedError('engine-setup')
   const state = new SessionState(deps, plan, up, pm, correlationId, sleepBand, ownCaptureId ?? mintCaptureId(), triggerAnalysis,
-    opts.interpretation ?? 'engine', { results: opts.results ?? 'fetch', stepOrder: opts.stepOrder ?? 'strict', cancelScopedToCapture })
+    opts.interpretation ?? 'engine', { results: opts.results ?? 'fetch', stepOrder: opts.stepOrder ?? 'strict', cancelScopedToCapture,
+      quality, onQualityFlags: opts.onQualityFlags })
   state.startupRun = run
   if (lease) state.attachLease(lease)
   
@@ -995,7 +1023,7 @@ async function openProtocolSession(deps: SessionDeps, opts: CaptureProtocolOpts,
   let sttAbandoned = false
   const cbs: FrameSourceCallbacks = {
     onCameraReady: vision.onCameraReady,
-    onFrame: (f) => state.pushFrame(f),
+    onFrame: (f, x) => state.pushFrame(f, x),
     onLive: deps.onLive, onSignals: deps.onSignals, onLandmarks: deps.onLandmarks,
     onStarted: opts.onStarted,
     
@@ -1104,6 +1132,8 @@ async function openProtocolSession(deps: SessionDeps, opts: CaptureProtocolOpts,
         if (code === 'track-ended' && opts.source.type === 'video') { state.noteSourceEnded(); return }
         if (code === 'capture-stalled' && state.hasSourceEnded()) return
       }
+      
+      if (code === 'capture-stalled') state.noteCodecStalled((detail as { cause?: unknown } | null)?.cause)
       
       
       
@@ -1765,12 +1795,53 @@ class SessionState {
     
     
     
-    extra: { results: 'fetch' | 'skip'; stepOrder: 'strict' | 'any'; cancelScopedToCapture?: boolean } = { results: 'fetch', stepOrder: 'strict' },
+    
+    extra: {
+      results: 'fetch' | 'skip'; stepOrder: 'strict' | 'any'; cancelScopedToCapture?: boolean
+      quality?: ResolvedQualityConfig | null; onQualityFlags?: (e: QualityFlagsEvent) => void
+    } = { results: 'fetch', stepOrder: 'strict' },
   ) {
     this.resultsMode = extra.results
     this.cancelScopedToCapture = extra.cancelScopedToCapture === true
     this.anyOrder = extra.stepOrder === 'any'
+    this.startQualityWatch(extra.quality ?? null, extra.onQualityFlags)
     this.watchVisibility()
+  }
+
+  
+  
+  
+  
+  
+  
+  private monitor: QualityMonitor | null = null
+  private disarmQualityTick: (() => void) | null = null
+  
+  private armQualityTick: (() => () => void) | null = null
+  private qualitySummary: QualitySummary | null = null
+  private startQualityWatch(quality: ResolvedQualityConfig | null, onQualityFlags: ((e: QualityFlagsEvent) => void) | undefined): void {
+    if (!quality) return
+    const live = this.deps._qualityMode !== 'replay'
+    const m = new QualityMonitor(quality, { mode: live ? 'live' : 'replay', now: () => this.now(), onChange: live ? onQualityFlags : undefined, startWall: null })
+    this.monitor = m
+    if (!live) return
+    const arm = this.deps._qualityTimer ?? ((fn: () => void, ms: number) => {
+      const id = setInterval(fn, ms)
+      ;(id as unknown as { unref?: () => void }).unref?.()
+      return () => clearInterval(id)
+    })
+    this.armQualityTick = () => arm(() => { m.tick() }, QUALITY_TICK_MS)
+  }
+  
+  noteCodecStalled(cause: unknown): void { this.monitor?.codecStalled(cause) }
+  
+  private qualityNow(): QualitySummary | null { return this.monitor ? this.monitor.summary() : this.qualitySummary }
+  private closeQualityWatch(): void {
+    this.armQualityTick = null
+    try { this.disarmQualityTick?.() } catch {   }
+    this.disarmQualityTick = null
+    if (this.monitor) this.qualitySummary = this.monitor.summary()
+    this.monitor = null
   }
   
   private readonly resultsMode: 'fetch' | 'skip'
@@ -1822,10 +1893,12 @@ class SessionState {
   private onVisibility: (() => void) | null = null
   private watchVisibility(): void {
     if (typeof document === 'undefined') return
-    if (document.hidden) this.hiddenSince = this.now()
+    if (document.hidden) { this.hiddenSince = this.now(); this.monitor?.setHidden(true) }
     this.onVisibility = () => {
       if (document.hidden) { if (this.hiddenSince == null) this.hiddenSince = this.now() }
       else this.closeHiddenSpan()
+      
+      this.monitor?.setHidden(document.hidden)
     }
     document.addEventListener('visibilitychange', this.onVisibility)
   }
@@ -1900,6 +1973,7 @@ class SessionState {
   noteSourceEnded(): void {
     if (this.sourceEnded) return
     this.sourceEnded = true
+    this.monitor?.sourceEnded()
     if (this.activeStep != null && !this.torn && !this.invalid) {
       this.deps.onWarning?.({ code: 'source.ended', stepOrder: this.activeStep,
         message: `the capture source ended during step ${this.activeStep}: the step closes with the frames it got, and no later step can be captured` })
@@ -2080,7 +2154,15 @@ class SessionState {
   
   /** @internal */ waitForCapacity(): Promise<void> { return this.batcher?.waitForCapacity() ?? Promise.resolve() }
 
-  pushFrame(frame: BackendFrame): void {
+  pushFrame(frame: BackendFrame, extras?: FrameExtras): void {
+    
+    if (this.monitor && this.armQualityTick) {
+      const arm = this.armQualityTick
+      this.armQualityTick = null
+      this.disarmQualityTick = arm()
+    }
+    
+    this.monitor?.frame(frame, extras?.faceLuma ?? null, this.activeStep)
     
     
     this.frameClockMeter.push(Date.now(), frame.clientTsMs)
@@ -2970,6 +3052,7 @@ class SessionState {
       hcis: r?.hcis ?? null, hcisByStep: r?.hcisByStep ?? null, frameCount: r?.frameCount ?? null,
       interpretation: this.lastInterpretation,
       structured: this.lastStructured,
+      qualityFlags: this.qualityNow(),
     }
   }
 
@@ -2990,6 +3073,7 @@ class SessionState {
         this.abortCtrl.abort()
         this.drainForReport()        
         try { this.source?.stop() } catch {   }
+        this.closeQualityWatch()      
         this.captureSttDiagnostics()
         if (this.stt) { try { await this.stt.stop() } catch {   } }
         if (this.shouldCancelInvalid()) await this.cancelOnce()
@@ -3009,6 +3093,8 @@ class SessionState {
       
       
       try { this.source?.stop() } catch {   }
+      
+      this.closeQualityWatch()
       this.captureSttDiagnostics()   
       if (this.stt) { try { await this.stt.stop() } catch {   } }
 
@@ -3611,6 +3697,7 @@ class SessionState {
     
     
     try { this.source?.stop() } catch {   }
+    this.closeQualityWatch()       
     this.captureSttDiagnostics()   
     
     
@@ -3687,6 +3774,9 @@ class SessionState {
     this.onVisibility = null
     
     
+    this.closeQualityWatch()
+    
+    
     
     this.captureSttDiagnostics()
     const sourceCounters = this.source as unknown as
@@ -3712,6 +3802,7 @@ class SessionState {
       
       finalGapWaitMs: this.finalGapWaitMs,
       hiddenMs: this.hiddenMs,
+      qualityFlags: this.qualitySummary,
       
       startup: this.startupRun?.report() ?? null,
       transcriptionLoad: this.transcriptionLoad,
@@ -3897,16 +3988,6 @@ function codecErrorCode(detail: unknown): string {
     if (typeof c === 'string') return c
   }
   return 'unknown'
-}
-
-
-
-function trackKind(detail: unknown): string | null {
-  if (detail !== null && typeof detail === 'object' && 'kind' in detail) {
-    const k = (detail as { kind: unknown }).kind
-    if (typeof k === 'string') return k
-  }
-  return null
 }
 
 function codecErrorMessage(detail: unknown): string | null {

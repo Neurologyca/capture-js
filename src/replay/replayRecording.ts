@@ -457,10 +457,10 @@ async function run(config: ReplayConfig, input: ReplayInput, it: AsyncIterator<{
     makeSource: (cb) => {
       const s = new ReplayFrameSource({
         ...cb,
-        onFrame: (f) => {
+        onFrame: (f, x) => {
           st.lastPosed = f.headPose != null; if (st.lastPosed) st.poseSeen = true
           const t = mediaTimeForFrame(m, f.clientTsMs - capturedAt)
-          cb.onFrame(t === null ? f : { ...f, mediaTimeMs: t })
+          cb.onFrame(t === null ? f : { ...f, mediaTimeMs: t }, x)
         },
       }, { kodec: input.kodec, originEpochMs: capturedAt + ptsOffsetMs, _KodecCtor: config._KodecCtor })
       st.source = s
@@ -498,6 +498,9 @@ async function run(config: ReplayConfig, input: ReplayInput, it: AsyncIterator<{
     ...(config.awaitInterpretation === false ? { _noAnalyzeAtStop: true } : {}),
     _sleep: config._sleep,
     _now: config._now,
+    
+    
+    _qualityMode: 'replay',
   }
   
   
