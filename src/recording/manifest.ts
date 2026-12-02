@@ -78,7 +78,10 @@ export interface RecordingManifest {
   
   
   
-  client: { sdkVersion: string; userAgent: string; handheld: boolean | null; modeDecision: ModeDecision }
+  
+  
+  
+  client: { sdkVersion: string; userAgent: string; handheld: boolean | null; modeDecision: ModeDecision; input?: 'camera' | 'stream' | 'video' }
   
   
   

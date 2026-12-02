@@ -27,6 +27,7 @@ import type { CaptureQualitySummary, ModelDownload, SpeechDiscarded, Transcripti
 import type { InterpretationMode } from './engine2/types'
 import type { StartupReport } from './startup/types'
 import type { QualitySummary } from './quality/monitor'
+import type { SessionDevice } from './device'
 
 
 
@@ -306,6 +307,15 @@ export interface SessionReport {
     reason: 'timeout' | 'aborted' | 'network' | 'error' | 'needs-worker' | 'integrity' | null
     ms: number | null
   } | null
+  /**
+   * The device the capture ran on, inferred from the browser (`handheld`, `os`, `browser`), the source it was asked
+   * for (`input`) and the video track as it was at the first frame (`track`). `track` is `null` when no frame arrived
+   * or the track could not be read. In a replay it describes the device that recorded, from the manifest: `input` is
+   * `null` when the manifest does not carry it, and `track.frameRate` is the recorded rate, capped by
+   * `recording.maxFps`. Always an object with a camera, a stream or a video, also with a frame source of your own,
+   * whose `track` is `null` when that source exposes no video track. Never sent to the Engine.
+   */
+  device: SessionDevice | null
   
   
   replay?: ReplayReport
@@ -409,6 +419,8 @@ export function buildSessionReport(inputs: {
   startup: StartupReport | null
   
   transcriptionLoad: SessionReport['transcriptionLoad']
+  
+  device?: SessionDevice | null
 }): SessionReport {
   const {
     endedBy, clock, sttAttached, sttDiagnostics, flushTimedOut, flushMs, speech, stepsTranscription, codecErrors,
@@ -486,6 +498,7 @@ export function buildSessionReport(inputs: {
     qualityFlags: cloneQualitySummary(inputs.qualityFlags),
     startup: inputs.startup,
     transcriptionLoad: inputs.transcriptionLoad ? { ...inputs.transcriptionLoad } : null,
+    device: inputs.device ? { ...inputs.device, track: inputs.device.track ? { ...inputs.device.track } : null } : null,
     
     
     steps: stepWindows

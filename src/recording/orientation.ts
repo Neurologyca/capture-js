@@ -16,35 +16,8 @@ export interface OrientationSource {
   onChange(cb: () => void): () => void
 }
 
-export interface NavigatorLike {
-  userAgent: string
-  maxTouchPoints?: number
-  
-  userAgentData?: { mobile?: boolean }
-}
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-export function isHandheld(nav: NavigatorLike | undefined): boolean | null {
-  if (!nav || typeof nav.userAgent !== 'string') return null
-  if (nav.userAgentData?.mobile === true) return true
-  const ua = nav.userAgent
-  if (/Android|iPhone|iPod|iPad/i.test(ua)) return true
-  if (/Macintosh/.test(ua) && (nav.maxTouchPoints ?? 0) > 1) return true
-  return false
-}
+export { isHandheld, type NavigatorLike } from '../device'
+import { isHandheld, type NavigatorLike } from '../device'
 
 
 

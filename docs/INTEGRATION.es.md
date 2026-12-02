@@ -2750,6 +2750,53 @@ token `Version/` dice la versión real. Por eso el informe lleva, junto a `userA
 `CriOS/…`, `FxiOS/…` y `EdgiOS/…` en Chrome, Firefox y Edge para iOS). Si agrupas por versión al analizar los informes, lee ése. El SDK no decide nada por el
 user-agent.
 
+#### El dispositivo de la captura: `SessionReport.device`
+
+`SessionReport.device` dice en qué se hizo la captura. No es `SessionReport.startup.device`, que es la lista de
+comprobaciones de capacidad del arranque (arriba). Llega en vivo, en `captureBaseline` y en el informe del replay
+(§5.4), y **nunca se envía al Engine**: es tuyo, como el resto del informe.
+
+| Campo | Qué es |
+|---|---|
+| `handheld` | `true` en un móvil o una tableta, `false` en un ordenador de sobremesa o un portátil, `null` cuando no se puede saber. Inferido del navegador, con la misma regla que la regla de vertical del modo grabación |
+| `os` | `'ios'`, `'ipados'`, `'android'`, `'windows'`, `'macos'`, `'chromeos'`, `'linux'`, o `null` (sin user-agent, o uno que no conoce). Inferido |
+| `browser` | La marca, no el motor (en iOS todos los navegadores usan WebKit): `'chrome'`, `'edge'`, `'safari'`, `'firefox'`, `'samsung'`, `'other'` (otra marca, o el WebView de una app), o `null` (sin user-agent). Inferido |
+| `input` | La fuente que se pidió a la captura: `'camera'` (`{ type: 'webcam' }`), `'stream'` o `'video'`; `null` en un replay cuyo manifiesto no lo dice |
+| `track` | La pista de vídeo tal como la entregó la fuente: `width`, `height`, `frameRate`, `facingMode` (`'user'`, `'environment'` o `null`) y `orientation` (`'portrait'` o `'landscape'`, del ancho y el alto). Medido; un campo que no se leyó es `null`, nunca `0` |
+
+- **`track` es una instantánea**: se lee una vez, en el primer frame de la captura, tenga cara o no. Una rotación
+  posterior no la actualiza. Es `null` cuando no llegó ningún frame (un abort o un arranque fallido antes del primer
+  frame) o cuando la pista no se pudo leer. Con un `<video>`, `frameRate` y `facingMode` van `null`.
+- **`device` siempre es un objeto** con una cámara, un stream o un vídeo, también con una fuente de frames propia
+  (`makeSource`); entonces `track` es `null` cuando esa fuente no expone una pista de vídeo.
+- **Los límites de la inferencia.** Lee el user-agent, los puntos táctiles y, en Chromium,
+  `navigator.userAgentData.mobile` (sólo para `handheld`), nada más; no se mide ni se contrasta con una lista de
+  dispositivos. Casos conocidos:
+  - un móvil Android en modo «sitio de escritorio» sale `handheld: false` y `os: 'linux'`;
+  - un iPhone en modo «sitio de escritorio» (user-agent de Mac con puntos táctiles) sale `os: 'ipados'`;
+  - un portátil táctil y un Chromebook salen `handheld: false`;
+  - un sistema que no conoce da `os: null`, y un navegador Chromium que se anuncia como Chrome da `'chrome'`.
+
+  Úsalo para adaptar tus pantallas o agrupar tus informes, no para decidir si una captura vale.
+
+**Antes de capturar: `describeDevice()`.** Da la parte inferida (`handheld`, `os`, `browser`) sin esperar al
+informe. Está en `@neurologyca/capture/helpers`, y también en `@neurologyca/capture`, en
+`@neurologyca/capture/record` y en el CDN. Lee `navigator`, o el `NavigatorLike` que le pases; sin ninguno de los
+dos, los tres campos van `null`. Nunca lanza.
+
+```ts runnable
+import { describeDevice } from '@neurologyca/capture/helpers'
+
+const device = describeDevice()
+if (device.handheld === true) {
+  // a phone or a tablet: show your portrait layout
+}
+console.log(device.os, device.browser) // 'android' 'chrome', say; null when it cannot be told
+```
+
+En grabación no conoce `recording.handheld`: si ahí fuerzas la detección, tu valor es el que llevan la grabación y el
+`device` del replay, no lo que contesta `describeDevice()`.
+
 ### 3.7 · Experimental
 
 **Experimental.** Las opciones de esta sección no están congeladas y pueden cambiar; pruébalas contra tu Engine antes de
@@ -3450,6 +3497,7 @@ Después, los steps del manifiesto se comparan con el plan del Engine **por orde
 
 - `report.replay` es el bloque propio de la repetición: por step, los frames pasados a kodec (`fed`), los aceptados por el Engine (`sent`), los que kodec rechazó (`kodecNull`) y los que no tenían pose (`poseless`), y los desvíos de cada frontera en ms de vídeo (`startDeltaMs`, `endDeltaMs`, `null` si ningún frame la cruzó); los frames fuera de los steps (`outsideSteps`); los contadores de la transcripción (`assignedByStep`, `discardedOutsideSteps`, `discardedUntranscribed`, `discardedDegenerate`, `discardedBlank`, `clipped`, más `model` y `language`); el coste (`kodecMsP50`, `kodecMsP95`, `null` sin frames, y `totalMs`); y el origen (`captureId`, `sdkVersion`, `delegate`, `ptsOffsetMs`, `clockSkewKnown`).
 - Van a **`null`** lo que mide la página del procesador y no la grabación: `clock`, `hiddenMs`, `speech.maxArrivalLagMs` y `speech.outsideSession`. Ausente no es cero.
+- `device` sale del manifiesto y describe **el dispositivo que grabó**, nunca el servidor del procesador (§3.6, «El dispositivo de la captura»). `handheld` es el de la grabación, con `recording.handheld` si lo pusiste; `os` y `browser` salen del user-agent del manifiesto, y un user-agent de Mac con `handheld: true` sale `'ipados'`, porque el manifiesto no guarda los puntos táctiles; `input` es el `client.input` del manifiesto (`null` en un manifiesto sin él). En `track`, `frameRate` es la tasa **grabada**, con el tope de `recording.maxFps` (30 por defecto), no la de la cámara; con `client.input: 'video'`, `frameRate` y `facingMode` van `null`, como en vivo; un `<video>` grabado cuyo manifiesto no lleva `client.input` da esa tasa con tope en lugar de `null`.
 - `transcription.emitted` cuenta los segmentos **entregados** a la sesión, no frases que un modelo emitiera: la transcripción llega hecha. Y `speech.outOfOrder` cuenta segmentos de la transcripción que se solapan, no saltos de reloj.
 
 **Lo que hace distinto del vivo, a propósito.**

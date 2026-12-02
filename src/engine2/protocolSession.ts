@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: LicenseRef-Neurologyca-SDK-1.0 */
-import { KodecFrameSource, WEBCAM_ENDED_AT_START, isKodecReloadStall, isSdkRaisedCodecError, sttCutReason, type CaptureSource, type FrameSource, type FrameSourceCallbacks, type KodecTuning, type ModelSelection, type SourceOpts } from '../frameSource'
+import { deviceForSource, type SessionDevice } from '../device'
+import { readVideoTrackSettings, KodecFrameSource, WEBCAM_ENDED_AT_START, isKodecReloadStall, isSdkRaisedCodecError, sttCutReason, type CaptureSource, type FrameSource, type FrameSourceCallbacks, type KodecTuning, type ModelSelection, type SourceOpts } from '../frameSource'
 import { trackKind } from './trackKind'
 import type { FrameExtras } from '../quality/faceLuma'
 import { resolveQualityConfig, type QualityFlagsOption, type ResolvedQualityConfig } from '../quality/config'
@@ -1010,7 +1011,7 @@ async function openProtocolSession(
   if (signal?.aborted) throw new CaptureAbortedError('engine-setup')
   const state = new SessionState(deps, plan, up, pm, correlationId, sleepBand, ownCaptureId ?? mintCaptureId(), triggerAnalysis,
     opts.interpretation ?? 'engine', { results: opts.results ?? 'fetch', stepOrder: opts.stepOrder ?? 'strict', cancelScopedToCapture,
-      quality, onQualityFlags: opts.onQualityFlags })
+      quality, onQualityFlags: opts.onQualityFlags, source: opts.source })
   state.startupRun = run
   if (lease) state.attachLease(lease)
   
@@ -1799,9 +1800,13 @@ class SessionState {
     extra: {
       results: 'fetch' | 'skip'; stepOrder: 'strict' | 'any'; cancelScopedToCapture?: boolean
       quality?: ResolvedQualityConfig | null; onQualityFlags?: (e: QualityFlagsEvent) => void
+      
+      source?: CaptureSource
     } = { results: 'fetch', stepOrder: 'strict' },
   ) {
     this.resultsMode = extra.results
+    this.requestedSource = extra.source ?? null
+    this.device = deviceForSource(this.requestedSource)
     this.cancelScopedToCapture = extra.cancelScopedToCapture === true
     this.anyOrder = extra.stepOrder === 'any'
     this.startQualityWatch(extra.quality ?? null, extra.onQualityFlags)
@@ -1941,6 +1946,13 @@ class SessionState {
   }
 
   attachSource(source: FrameSource): void { this.source = source }
+
+  
+  
+  
+  private readonly requestedSource: CaptureSource | null
+  private readonly device: SessionDevice | null
+  private trackRead = false
   
   private lease: SessionLoan | null = null
   attachLease(lease: SessionLoan): void { this.lease = lease }
@@ -2155,6 +2167,13 @@ class SessionState {
   /** @internal */ waitForCapacity(): Promise<void> { return this.batcher?.waitForCapacity() ?? Promise.resolve() }
 
   pushFrame(frame: BackendFrame, extras?: FrameExtras): void {
+    
+    
+    
+    if (!this.trackRead) {
+      this.trackRead = true
+      if (this.device && this.requestedSource) this.device.track = readVideoTrackSettings(this.source, this.requestedSource)
+    }
     
     if (this.monitor && this.armQualityTick) {
       const arm = this.armQualityTick
@@ -3851,6 +3870,7 @@ class SessionState {
       framesBeforeFirstPacket: sourceCounters?.framesBeforeFirstPacket ?? null,
       kodecSessionId: this.source?.kodecSessionId ?? null,
       correlationId: this.correlationId,
+      device: this.device,
     })
     
     

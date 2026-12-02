@@ -3,11 +3,12 @@ import type { BackendFrame, ChannelSelection } from '../types'
 import type { FrameExtras } from '../quality/faceLuma'
 import { classifyFrameShape } from './frameShape'
 import {
-  KodecFrameSource, SOURCE_ENDED_AT_START, WEBCAM_ENDED_AT_START, isKodecReloadStall, readVideoTrackState, type CaptureSource, type FrameSource, type FrameSourceCallbacks,
+  KodecFrameSource, readVideoTrackSettings, SOURCE_ENDED_AT_START, WEBCAM_ENDED_AT_START, isKodecReloadStall, readVideoTrackState, type CaptureSource, type FrameSource, type FrameSourceCallbacks,
   type KodecTuning, type ModelSelection, type SourceOpts,
 } from '../frameSource'
 import { FrameClockMeter } from '../frameClockMeter'
 import { buildSessionReport, type SessionReport } from '../sessionReport'
+import { deviceForSource } from '../device'
 import { CodecFacts } from '../codecFacts'
 import { StepBatcher, type SendOutcome } from './stepBatcher'
 import { BaselineIncompleteError, BaselineRequestError, CaptureAbortedError, CaptureLostError, CaptureQualityError, CaptureStartError } from './errors'
@@ -316,9 +317,18 @@ async function runBaseline(
     monitor = null
   }
 
+  
+  
+  
+  const device = deviceForSource(opts.source)
+  let trackRead = false
   const cbs: FrameSourceCallbacks = {
     onCameraReady: vision.onCameraReady,
     onFrame: (f: BackendFrame, extras?: FrameExtras) => {
+      if (!trackRead) {
+        trackRead = true
+        if (device) device.track = readVideoTrackSettings(source, opts.source)
+      }
       clock.push(now(), f.clientTsMs)
       
       qualityCut(monitor?.frame(f, extras?.faceLuma ?? null, null) ?? null)
@@ -539,6 +549,7 @@ async function runBaseline(
       kodecSessionId: source?.kodecSessionId ?? null,
       correlationId: `baseline-${opts.userId}`,
       qualityFlags: qualitySummary,
+      device,
     })
     
     

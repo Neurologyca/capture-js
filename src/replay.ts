@@ -44,6 +44,7 @@ export type {
   PrepareLevel, PreparedBlock, PreparedPartUse, PreparedOrigin,
 } from './startup/types'
 export { urlTokenProvider } from './providers'
+export type { CaptureDevice, CaptureTrackInfo, SessionDevice, NavigatorLike } from './device'
 
 
 export {

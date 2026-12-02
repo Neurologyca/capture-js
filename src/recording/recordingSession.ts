@@ -1045,6 +1045,7 @@ async function openRecordingSession(deps: RecordingDeps, opts: CaptureProtocolOp
       
       client: { sdkVersion: deps.sdkVersion, userAgent: typeof navigator !== 'undefined' ? navigator.userAgent : '',
         handheld: orient.handheld,
+        input: source.type === 'webcam' ? 'camera' : source.type,
         modeDecision: { mode: 'record', by: 'integrator', reason: null, probeFps: null } },
       ...(opts.triggerAnalysis === false || notInterpreted ? { triggerAnalysis: false as const } : {}),
       ...(notInterpreted ? { interpreted: false as const } : {}),

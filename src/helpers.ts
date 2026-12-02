@@ -10,5 +10,7 @@ export { startOrAsk } from './helpers/positionReserved'
 
 
 export type { PositionHolder } from './engine2/errors'
+export { describeDevice } from './device'
+export type { CaptureDevice, CaptureTrackInfo, SessionDevice, NavigatorLike } from './device'
 
 export { readScoreIndex, type ScoreIndex, type ScoreIndexKey, type ScoreIndexStatus, type ReadScoreIndexOptions } from './helpers/scoreIndex'

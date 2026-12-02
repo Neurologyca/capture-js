@@ -670,7 +670,7 @@ async function run(config: ReplayConfig, input: ReplayInput, it: AsyncIterator<{
       totalMs: performance.now() - startedAt,
       origin: { captureId, sdkVersion: SDK_VERSION, delegate: input.kodec.delegate, ptsOffsetMs, clockSkewKnown },
     })
-    return { captureId, report: finalizeReplayReport(st.report, replay), results: st.results }
+    return { captureId, report: finalizeReplayReport(st.report, replay, m), results: st.results }
   } catch (e) {
     
     

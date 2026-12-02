@@ -76,7 +76,8 @@ firmada (§10). Borrar la copia de tu receptor es de tu backend (`receiver.remov
 
 **Con la grabación viaja su manifiesto**, y lleva más que ids. Además de `captureId`, `userProtocolId`,
 `protocolMechanicId` y las fronteras de cada step, lleva el `userAgent` completo del navegador, `sdkVersion`,
-`handheld` (si es móvil o tableta), el códec, la tasa de bits y la resolución del grabador, la orientación y
+`handheld` (si es móvil o tableta), la fuente de la que se grabó (`client.input`: `camera`, `stream` o `video`), el
+códec, la tasa de bits y la resolución del grabador, la orientación y
 `facingMode`, los tramos con la pestaña oculta, los huecos de audio y de vídeo, las muestras de tiempo del estímulo y
 `serverClockSkewMs`. Se guarda en IndexedDB con el vídeo, se sube a tu receptor y lo lee el procesador. El user-agent,
 junto a la IP que ve tu receptor, se clasifica igual que los logs de §6.
@@ -538,6 +539,16 @@ bundlers» dice cómo distinguirlas: [`TRANSCRIPTION-AND-BUNDLERS.es.md`](TRANSC
   quiere decir que todo fuera bien.
 - **`kodecSessionId`** — correlaciona este informe con los logs de kodec: lo estampa en cada paquete
   y en cada `utteranceId`.
+- **`device`** — en qué se hizo la captura
+  ([`INTEGRATION.es.md` §3.6](INTEGRATION.es.md#36--pantalla-de-preparación-y-arranque-lento), «El dispositivo de la
+  captura»): clases gruesas inferidas del navegador (`handheld`, `os`, `browser`), la fuente (`input`) y la pista de
+  vídeo en el primer frame (`track`: tamaño, tasa, qué cámara, orientación). **Sin identificadores ni versiones**: ni
+  el user-agent, ni el modelo del dispositivo, ni la versión del navegador o del sistema. Queda donde queda el resto
+  del informe: en el navegador y en lo que hagas con `onReport`; en captura diferida, en el informe del replay, que el
+  procesador guarda y sirve por su API como el resto de ese informe. **Nunca se envía al Engine.** **No** depende de
+  `startup.includeUserAgent`: esa opción gobierna sólo el user-agent del informe de arranque (§9.5), y `device` no
+  lleva user-agent, sólo clases derivadas de él, así que no hay nada que quitar. Y no es
+  `SessionReport.startup.device`, que es la lista de comprobaciones de capacidad del arranque.
 
 ### 9.4 · Comprobar qué llegó al Engine
 
@@ -583,7 +594,7 @@ recibe informes de visitas que nunca capturaron.
 - **El user-agent.** `startup.includeUserAgent: false` lo quita del envío **y** de `SessionReport.startup` (la opción
   va fuera de `startup.report`, así que vale también sin `url`). Va por defecto porque es lo que explica un arranque
   que falla en un modelo de móvil concreto; `uaVersionToken` (`Version/…`, `CriOS/…`, `FxiOS/…` o `EdgiOS/…`) guarda la versión real, que el
-  resto del user-agent de iOS no dice.
+  resto del user-agent de iOS no dice. No toca `SessionReport.device`, que no lleva user-agent (§9.3).
 - **`context`.** Lo pones tú (`startup.report.context`: hasta 8 claves, valores de hasta 128 caracteres) y viaja tal
   cual. Si pones ahí un identificador de tu usuario, el informe pasa a ser dato personal: trátalo como tal.
 - **Adónde va.** Sin `startup.report.url`, a ninguna parte: no sale de la página. Con ella, a **tu** URL y a ninguna
@@ -693,7 +704,7 @@ de Neurologyca.** Hasta que se firme el acuerdo de tratamiento de datos (DPA), �
 | **Consentimiento** | Lo recoges tú, antes de llamar a `captureProtocol` o `captureBaseline`, que es cuando el SDK abre la cámara (y el micrófono: en vivo con transcripción, en grabación siempre). El SDK no lo verifica (§8) |
 | **Supresión** | `deleteUser`: hoy, con respuesta 200, el Engine dice haber borrado ya lo que `counts` cuenta, sin forma de deshacerlo desde los paquetes; con 204, el borrado queda programado (§10). En modo grabación, el vídeo de tu receptor se borra con `receiver.remove` (lápida de 7 días, sólo metadatos); lo no confirmado, con `sweep()` a las 72 h (§10) |
 | **Credenciales al portador** | La URL firmada del vídeo: 24 h por defecto, nunca más de 7 días; no la registres (§10) |
-| **Telemetría del integrador** | `SessionReport`: contadores, sin texto ni landmarks (§9) |
+| **Telemetría del integrador** | `SessionReport`: contadores, sin texto ni landmarks; el dispositivo en clases gruesas, sin identificadores ni versiones, nunca enviado al Engine (§9) |
 | **Informe de arranque** | Etapas, tiempos, diagnóstico por capacidad y, salvo `includeUserAgent: false`, el user-agent; sin biometría, texto ni ids del Engine. Sólo sale con `startup.report.url`, y sólo a tu URL; el receptor lo guarda 14 días o 100 MiB por defecto (§9.5) |
 
 Documentación relacionada: [`README`](../README.es.md) · [`INTEGRATION.es.md`](INTEGRATION.es.md) ·

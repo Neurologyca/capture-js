@@ -88,6 +88,10 @@ export type { ConflictDetail, ConflictReason, ConflictRule, ConflictWarning } fr
 export type { PositionHolder, CaptureStartStage, CaptureStartReason, CaptureStartSubStage } from './engine2/errors'
 
 
+export { describeDevice } from './device'
+export type { CaptureDevice, CaptureTrackInfo, SessionDevice, NavigatorLike } from './device'
+
+
 export { STARTUP_MESSAGES } from './startup/messages'
 export { STARTUP_MESSAGE_KEYS, STARTUP_STAGES, STARTUP_SUB_STAGES } from './startup/types'
 export type {

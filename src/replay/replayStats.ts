@@ -1,7 +1,8 @@
 /* SPDX-License-Identifier: LicenseRef-Neurologyca-SDK-1.0 */
 
 import type { ReplayReport, SessionReport } from '../sessionReport'
-import type { ManifestStep } from '../recording/manifest'
+import type { ManifestStep, RecordingManifest } from '../recording/manifest'
+import { classifyBrowser, classifyOs, normalizeTrack, type SessionDevice } from '../device'
 
 export interface ReplayBuildInputs {
   sentByStep: Map<number, number>
@@ -71,12 +72,36 @@ export class ReplayStats {
 
 
 
-export function finalizeReplayReport(report: SessionReport, replay: ReplayReport): SessionReport {
+
+
+export function finalizeReplayReport(report: SessionReport, replay: ReplayReport, manifest: RecordingManifest): SessionReport {
   return {
     ...report,
     clock: null,
     hiddenMs: null,
     speech: report.speech ? { ...report.speech, maxArrivalLagMs: null, outsideSession: null } : null,
+    device: replayDevice(manifest),
     replay,
+  }
+}
+
+
+
+
+
+
+
+function replayDevice(m: RecordingManifest): SessionDevice {
+  const ua = typeof m.client?.userAgent === 'string' ? m.client.userAgent : ''
+  const handheld = m.client?.handheld ?? null
+  const os = classifyOs(ua)
+  const raw: unknown = m.client?.input
+  const input = raw === 'camera' || raw === 'stream' || raw === 'video' ? raw : null
+  return {
+    handheld,
+    os: os === 'macos' && handheld === true ? 'ipados' : os,
+    browser: classifyBrowser(ua),
+    input,
+    track: normalizeTrack({ width: m.orientation.trackWidth, height: m.orientation.trackHeight, frameRate: m.recorder.frameRate, facingMode: m.orientation.facingMode }, input),
   }
 }

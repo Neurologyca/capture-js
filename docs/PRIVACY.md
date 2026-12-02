@@ -77,7 +77,8 @@ to your retention).
 
 **The recording travels with its manifest**, and it carries more than ids. Besides `captureId`, `userProtocolId`,
 `protocolMechanicId` and the boundaries of each step, it carries the browser's full `userAgent`, `sdkVersion`,
-`handheld` (whether it is a phone or tablet), the recorder's codec, bitrate and resolution, the orientation and
+`handheld` (whether it is a phone or tablet), the source it was recorded from (`client.input`: `camera`, `stream` or
+`video`), the recorder's codec, bitrate and resolution, the orientation and
 `facingMode`, the stretches with the tab hidden, the audio and video gaps, the stimulus timing samples and
 `serverClockSkewMs`. It is stored in IndexedDB with the video, uploaded to your receiver and read by the processor. The
 user-agent, next to the IP your receiver sees, is classified the same way as the logs of §6.
@@ -538,6 +539,16 @@ bundlers» says how to tell them apart: [`TRANSCRIPTION-AND-BUNDLERS.md`](TRANSC
   a cap that ran out before the load, or an abort during the speech start): `null` does not mean all went well.
 - **`kodecSessionId`** — correlates this report with kodec's logs: kodec stamps it on every packet
   and on every `utteranceId`.
+- **`device`** — what the capture ran on
+  ([`INTEGRATION.md` §3.6](INTEGRATION.md#36--preparation-screen-and-slow-startup), «The device of the capture»):
+  coarse classes inferred from the browser (`handheld`, `os`, `browser`), the source (`input`) and the video track at
+  the first frame (`track`: size, rate, which camera, orientation). **No identifiers and no versions**: not the user
+  agent, not the device's model, not the version of the browser or of the system. It stays where the rest of the
+  report stays: in the browser and in whatever you do with `onReport`; in a deferred capture, in the replay's report,
+  which the processor keeps and serves through its API like the rest of that report. **It is never sent to the
+  Engine.** It does **not** depend on `startup.includeUserAgent`: that option governs only the user agent of the
+  startup report (§9.5), and `device` carries no user agent, only classes derived from it, so there is nothing for it
+  to remove. And it is not `SessionReport.startup.device`, which is the startup's list of capability checks.
 
 ### 9.4 · Checking what reached the Engine
 
@@ -584,7 +595,8 @@ captured.
 - **The user agent.** `startup.includeUserAgent: false` removes it from what is sent **and** from
   `SessionReport.startup` (the option sits outside `startup.report`, so it also works without a `url`). It is on by default
   because it is what explains a startup that fails on a particular phone model; `uaVersionToken` (`Version/…`,
-  `CriOS/…`, `FxiOS/…` or `EdgiOS/…`) keeps the real version, which the rest of the iOS user agent does not tell.
+  `CriOS/…`, `FxiOS/…` or `EdgiOS/…`) keeps the real version, which the rest of the iOS user agent does not tell. It does not touch `SessionReport.device`,
+  which carries no user agent (§9.3).
 - **`context`.** You set it (`startup.report.context`: up to 8 keys, values of up to 128 characters) and it travels as
   it is. If you put an identifier of your user there, the report becomes personal data: treat it as such.
 - **Where it goes.** Without `startup.report.url`, nowhere: it does not leave the page. With it, to **your** URL and to
@@ -694,7 +706,7 @@ Neurologyca's service.** Until the data processing agreement (DPA) is signed, us
 | **Consent** | You collect it, before calling `captureProtocol` or `captureBaseline`, which is when the SDK opens the camera (and the microphone: live with transcription, in record mode always). The SDK does not verify it (§8) |
 | **Erasure** | `deleteUser`: today, with a 200 answer, the Engine says it has already deleted what `counts` counts, with no way to undo it from the packages; with 204, the deletion is scheduled (§10). In record mode, the video in your receiver is deleted with `receiver.remove` (a 7-day tombstone, metadata only); what is not committed, with `sweep()` at 72 h (§10) |
 | **Bearer credentials** | The video's signed URL: 24 h by default, never more than 7 days; do not log it (§10) |
-| **The integrator's telemetry** | `SessionReport`: counters, no text and no landmarks (§9) |
+| **The integrator's telemetry** | `SessionReport`: counters, no text and no landmarks; the device as coarse classes, with no identifiers or versions, never sent to the Engine (§9) |
 | **Startup report** | Stages, times, a diagnosis by capability and, unless `includeUserAgent: false`, the user agent; no biometrics, no text, no Engine ids. It only leaves with `startup.report.url`, and only to your URL; the receiver keeps it 14 days or 100 MiB by default (§9.5) |
 
 Related documentation: [`README`](../README.md) · [`INTEGRATION.md`](INTEGRATION.md) ·

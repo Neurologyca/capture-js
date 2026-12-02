@@ -9,6 +9,7 @@ import { DEFAULT_STARTUP_TIMEOUTS } from './startup/options'
 import { videoElementAudioTracks, waitForVideoMetadata } from './videoAudio'
 import { videoCanvasStream, type VideoCanvasStream } from './videoCanvas'
 import type { FrameExtras } from './quality/faceLuma'
+import { normalizeTrack, type CaptureTrackInfo } from './device'
 import type { KeepResultLike, KeptReturn, KodecPreparedLike, PreparedLoan } from './engine2/preparedSlot'
 
 export { FORWARDED_CODEC_EVENTS, PACKET_MATCH_TOLERANCE_MS } from './kodecFrames'
@@ -887,6 +888,24 @@ function trackState(stream: MediaStream): 'live' | 'muted' | 'ended' | null {
 export function readVideoTrackState(source: FrameSource, input: CaptureSource): 'live' | 'muted' | 'ended' | null {
   if (input.type === 'stream') return trackState(input.stream)
   return source.videoTrackState?.() ?? null
+}
+
+
+
+/** @internal */
+export function readVideoTrackSettings(source: unknown, input: CaptureSource): CaptureTrackInfo | null {
+  try {
+    if (input.type === 'video') return normalizeTrack({ width: input.el.videoWidth, height: input.el.videoHeight }, 'video')
+    let stream: MediaStream | null | undefined
+    if (input.type === 'stream') stream = input.stream
+    else if (input.type === 'webcam') stream = (source as { mediaStream?: MediaStream | null } | null)?.mediaStream
+    else return null
+    const track = stream?.getVideoTracks?.()[0]
+    if (!track) return null
+    return normalizeTrack(track.getSettings(), input.type === 'stream' ? 'stream' : 'camera')
+  } catch {
+    return null
+  }
 }
 
 

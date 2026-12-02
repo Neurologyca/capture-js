@@ -7,12 +7,13 @@ break, and every breaking change is listed under **Breaking**.
 `@neurologyca/capture` is the browser half of the Neurologyca capture SDK; `@neurologyca/capture-server` is the backend
 half, with its own changelog. The integration guides ship in this package, in its docs folder.
 
-## [0.49.0-rc.0] - 2026-12-01
+## [0.49.0-rc.1] - 2026-12-02
 
 This is a release candidate, published with the `next` tag: `latest` does not move. Install it with
 `npm install @neurologyca/capture@next` or with the exact version. It carries everything in the 0.48.0 candidate. Its
 baseline now sends the frames without a face, which assumes an Engine that accepts them; the Engine does not need
-anything new for the quality flags, which never leave the browser. `@neurologyca/capture-server` does not change; pair this version with 0.21.0 or with the 0.22.0 candidate
+anything new for the quality flags or for the device in the session report, which are not sent to it.
+`@neurologyca/capture-server` does not change; pair this version with 0.21.0 or with the 0.22.0 candidate
 (`@neurologyca/capture-server` 0.22.0-rc.0), as for the 0.48.0 candidate.
 
 ### Breaking
@@ -31,6 +32,9 @@ anything new for the quality flags, which never leave the browser. `@neurologyca
   with a face and without `headPose` (they were dropped), and the warning no longer says «dropped». A frame without a
   face is counted in `framesSentWithoutFace`, not here. `captureProtocol` still drops the frames without a pose.
 - **`MediaProblem` gains `'camera-lost'`**: an exhaustive `switch` over it no longer compiles until it handles it.
+- **`SessionReport` gains a required field, `device`.** Code that builds a `SessionReport` by hand (a test double, a
+  typed literal) must add `device` (an object, or `null`) to keep compiling. Code that only reads the report is
+  unaffected.
 
 ### Added
 
@@ -65,6 +69,25 @@ anything new for the quality flags, which never leave the browser. `@neurologyca
 - **`frames.malformed`** warning: frames whose landmarks and blendshapes are neither a face (478 and 52) nor no face
   (both empty), wrong counts included, are not sent and are counted in `framesMalformedDropped`.
 - **`FrameSource.videoTrackState?()`**, optional: lets a custom source tell the baseline that its picture stopped.
+- **`SessionReport.device`**: what the capture ran on, live, in `captureBaseline` and in the replay's report.
+  `handheld`, `os` (`'ios' | 'ipados' | 'android' | 'windows' | 'macos' | 'chromeos' | 'linux' | null`) and `browser`
+  (`'chrome' | 'edge' | 'safari' | 'firefox' | 'samsung' | 'other' | null`, the brand, not the engine) are inferred
+  from the browser; `input` is the source the capture was asked for (`'camera' | 'stream' | 'video' | null`); `track`
+  is the video track at the first frame (`width`, `height`, `frameRate`, `facingMode`, `orientation`), a snapshot
+  that a later rotation does not update, `null` when no frame arrived or the track could not be read. A value that
+  was not read is `null`, never `0`. `device` is always an object with a camera, a stream or a video, also with your
+  own `makeSource`, whose `track` is `null` when that source exposes no video track. In the replay it describes the
+  device that recorded, from the manifest, and `track.frameRate` is the recorded rate, capped by `recording.maxFps`. It carries no identifiers and no versions, does not depend on `startup.includeUserAgent`, and
+  is not `SessionReport.startup.device` (the startup's capability checks). New public types: `SessionDevice`,
+  `CaptureDevice`, `CaptureTrackInfo`, `NavigatorLike`.
+- **`describeDevice(nav?)`**: the inferred part (`handheld`, `os`, `browser`) before any capture, from
+  `@neurologyca/capture/helpers`, `@neurologyca/capture`, `@neurologyca/capture/record` and the CDN bundle. It reads
+  `navigator` or the `NavigatorLike` you pass; without either, the three fields are `null`. It never throws. In
+  `/record` it does not know the `recording.handheld` override.
+- **`client.input` in the recording manifest** (`'camera' | 'stream' | 'video'`), optional: manifests without it
+  still validate, and their replay reports `device.input: null`.
+- **Nothing about the device is sent to the Engine**: no packet, Final or baseline carries it. The manifest goes to your upload
+  receiver, not to the Engine.
 
 ### Changed
 
