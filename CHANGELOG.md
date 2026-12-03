@@ -7,14 +7,16 @@ break, and every breaking change is listed under **Breaking**.
 `@neurologyca/capture` is the browser half of the Neurologyca capture SDK; `@neurologyca/capture-server` is the backend
 half, with its own changelog. The integration guides ship in this package, in its docs folder.
 
-## [0.49.0-rc.1] - 2026-12-02
+## [0.49.0-rc.2] - 2026-12-03
 
 This is a release candidate, published with the `next` tag: `latest` does not move. Install it with
 `npm install @neurologyca/capture@next` or with the exact version. It carries everything in the 0.48.0 candidate. Its
 baseline now sends the frames without a face, which assumes an Engine that accepts them; the Engine does not need
 anything new for the quality flags or for the device in the session report, which are not sent to it.
 `@neurologyca/capture-server` does not change; pair this version with 0.21.0 or with the 0.22.0 candidate
-(`@neurologyca/capture-server` 0.22.0-rc.0), as for the 0.48.0 candidate.
+(`@neurologyca/capture-server` 0.22.0-rc.0), as for the 0.48.0 candidate. The gaze calibration before the baseline
+(`client.calibrateGaze()`) needs nothing from the Engine either: it sends it nothing, and `@neurologyca/capture-server`
+does not change for it.
 
 ### Breaking
 
@@ -35,9 +37,41 @@ anything new for the quality flags or for the device in the session report, whic
 - **`SessionReport` gains a required field, `device`.** Code that builds a `SessionReport` by hand (a test double, a
   typed literal) must add `device` (an object, or `null`) to keep compiling. Code that only reads the report is
   unaffected.
+- **`StartupStageEvent.kind` gains `'calibration'`** (the stage events of `client.calibrateGaze()`): an exhaustive
+  `switch` over it no longer compiles until it handles it. `StartupReport.kind` does not change: a calibration freezes
+  no startup report.
 
 ### Added
 
+- **`client.calibrateGaze(opts)`** and its options type **`CalibrateGazeOptions`**: calibrates a `GazeTracker` in a
+  capture of its own, before the baseline, on the live client. It takes `gaze`, `source` and `onTarget`; `points`,
+  `managedBySdk` and `onNotice` as in `gaze.calibrate()`; `signal` and `onStarted` as in `captureBaseline`. It
+  opens the camera without the microphone, feeds the tracker while `gaze.calibrate()` runs, stops reading the camera
+  and resolves with the `CalibrationReport` (also with `ok: false`). `source` is `{ type: 'webcam' }` or
+  `{ type: 'stream', stream }`, whose tracks are never stopped; `{ type: 'video' }` is refused. Nothing reaches the
+  Engine: no request, no session, no startup report, no `SessionReport`. The tracker then goes to
+  `captureProtocol({ gaze })` already calibrated, and its frames carry `gaze` from the first one. With `keepPrepared`
+  it borrows the prepared or kept face and leaves it kept, as `captureBaseline` does (never the speech). `signal`
+  rejects with `CaptureAbortedError`; a startup failure rejects with `CaptureStartError`, and a camera lost in the
+  middle with `CaptureLostError`. Live only: in `mode: 'record'` it throws `UnknownOptionError`, and
+  `createRecordingClient` does not have it.
+- **`CalibrationRequestError`** (`E_CALIBRATION_REQUEST`): malformed `calibrateGaze` options, or a capture or a
+  baseline of the same client running. **`CalibrationInProgressError`** (`E_CALIBRATION_IN_PROGRESS`): a
+  calibration already running on that client or on that tracker. Both are `ProtocolUsageError` and are thrown before
+  the camera is opened. One calibration at a time per client and per tracker.
+- **`captureProtocol({ gaze })` rejects with `CalibrationInProgressError`** while a `calibrateGaze()` of any client
+  is calibrating that tracker, before opening the camera. A `gaze.calibrate()` you run yourself does not change what
+  `captureProtocol` does.
+- **`GazeTracker.calibratedWindow`**: the window (`{ width, height }`, `innerWidth` x `innerHeight`) when the
+  calibration began, if it ended `ok: true`; `null` otherwise. `recalibrate()` does not change it.
+- **`gaze.window-changed`** warning (`onWarning`): with a calibrated tracker, the capture compares the window size
+  with `calibratedWindow` once it has been still for 500 ms; more than 4 px apart on either side gives one warning per
+  episode, naming both sizes. The gaze keeps being sent. It is silent while the tracker is not calibrated or is in
+  `calibrate()` or `recalibrate()`. On a phone, the address bar appearing or hiding changes `innerHeight` by more
+  than 4 px and triggers it; so does the browser's zoom.
+- **`kind: 'calibration'` in the startup stage events** of `calibrateGaze()`: `engine-setup`, `device`, `camera`,
+  `face-model`, `first-frame` and `speech` (always `skipped`, `'not-requested'`); never `engine-session`, no
+  `startup.ready` and no startup report.
 - **Capture-quality flags** (live and baseline, on by default): `QUALITY_FLAGS`, in this order, `'no-face'`,
   `'head-pose'`, `'off-center'`, `'face-small'`, `'low-light'`, `'no-frames'` and `'hidden'`, with the types
   `QualityFlag`, `QualityThresholds`, `QualityFlagsOption`, `QualityFlagsEvent` and `QualitySummary`. They are
@@ -101,6 +135,12 @@ anything new for the quality flags or for the device in the session report, whic
   package. kodec 5.1.0 reports the light of the face on every frame whose previous frame had a face, so `low-light`
   can be evaluated once you set `thresholds.lowLightMinLuma`. A reading that is not a finite number counts as no
   reading, never as light enough.
+- **While `calibrateGaze()` runs**, `captureProtocol` and `captureBaseline` of the same client throw
+  `CalibrationInProgressError`, and `prepare()` rejects with `PrepareError` `'capture-in-progress'`.
+- **A calibration clears what the tracker remembered**: when a calibration pass begins (also one that is then
+  aborted), `gaze.history.calibration`, `gaze.history.recalibrations` and `gaze.calibratedWindow` are emptied.
+- **The gaze smoothing starts again** when a face comes back more than 1 s after the last one, so what came before the
+  gap (such as the end of a calibration) does not weigh on the new gaze.
 
 ## [0.48.0-rc.0] - 2026-11-28
 

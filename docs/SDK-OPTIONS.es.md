@@ -375,6 +375,10 @@ mientras la persona hace otra cosa, y en un móvil modesto eso cuenta.
   base anterior (`origin: 'previous-session'`), en lugar de cargar la suya, y su informe lleva el bloque `prepared`
   (`schema: 2`). La voz preparada no la usa y sigue viva para la captura siguiente. Sin la
   opción, la línea base nunca adopta.
+- **`calibrateGaze`** toma prestado y devuelve, con la opción, como `captureBaseline`: adopta la cara que cargó
+  `prepare()`, o la que conservó una captura, una línea base o una calibración anterior, en lugar de cargar la suya, no
+  usa la voz (sigue conservada), y deja su cara conservada para la línea base y la captura que siguen. No tiene informe.
+  Sin la opción, una calibración nunca adopta y carga su propia cara cada vez.
 - **`client.release()` hace falta en todo cliente con la opción, haya preparado o no**: lo que una captura dejó
   conservado mantiene vivos el cliente y sus modelos (su oyente de `pagehide`) hasta que la página se va. Y a mitad de
   una captura o de una línea base **sí hace algo**: la sesión sigue, pero cuando pare no conservará nada, y lo que tenía
@@ -551,7 +555,7 @@ canvas y la captura puede caer a ~1 frame/s. Mantén la pestaña visible.
 | `stepOrder` | `'strict' \| 'any'` | **ausente = `'strict'`** | **Experimental, todavía no recomendado**: hasta que el Engine despliegue su arreglo, una sesión cuyos steps no corrieron en el orden del plan se queda sin las HCIs de sesión, y un protocolo interpretado recibe una interpretación peor. `'strict'`: los steps corren en el orden del plan, exactamente como antes de que la opción existiera, y los paquetes son los mismos. `'any'`: los steps del plan se abren en cualquier orden y la captura puede terminar sin los `optional` que no se mostraron; cada paquete de un step lleva además el `PlanStep.pid` de ese step como `stepPid` (sólo si tiene forma de uuid), y `step` sigue siendo el `order` del plan. Cualquier otro valor lanza `UnknownOptionError` antes de tocar nada. **Sólo en vivo**: en `mode: 'record'` y en `createRecordingClient` lanza `UnknownOptionError` (el modo grabación lo admitirá más adelante). Con `'any'` el Final de cada step se retiene hasta el step siguiente o `stop()`: qué cambia eso, y sus límites, en [`INTEGRATION.es.md` §3.7](INTEGRATION.es.md#37--experimental) |
 | `discardPending` | `boolean` | ausente | Sólo tras un 409 `POSITION_RESERVED` **y después de que la persona confirme**: repite la captura cerrando como **descartado** a quien ocupa la posición: una grabación pendiente o una que se envía, que ya no se podrá procesar; en `mode: 'record'` (que exige `recording.reserve`), también una captura en vivo, que se corta a mitad. Sólo `true` manda algo; el SDK nunca lo manda por su cuenta. Sobre un intento que el SDK ve en `processing`, sólo llega al Engine con la opción cuando ese intento es de otra captura (una recarga con un `captureId` nuevo); con el mismo `captureId`, o sin ninguno, rechaza antes con `E_SESSION_DIRTY`. Requiere la reserva de posición del Engine (`INTEGRATION.es.md` §7.3) |
 | `mediaClock` | `() => number \| null` | ausente | Se llama en **cada frame**, en el momento en que se monta, y lo que devuelve viaja como `mediaTimeMs`: la posición del reproductor del estímulo en ese instante, en ms enteros. Devuelve `Math.round(video.currentTime * 1000)` del `<video>` del estímulo (no el de la cámara), o `null` en un step sin estímulo o cuando ya terminó. Léelo aquí y no al enviar: un paquete son ~6,6 s, y leído al enviarlo todos sus frames llevarían el mismo valor. `null`, `NaN`, un negativo o una función que lanza dejan el campo fuera, y el frame se envía igual. En `mode: 'record'` no se lee: usa `trackStimulus(order, el)` (`INTEGRATION.es.md` §4.1), y la repetición calcula `mediaTimeMs` desde el manifiesto |
-| `gaze` | `GazeTracker` | ausente | El eyetracker, de `createGazeTracker()`. Con él, cada frame de kodec pasa por el eyetracker y, una vez calibrado, viaja con su bloque `gaze` (la mirada y dónde está el estímulo, en % de la ventana); sin él la captura no cambia. La calibración y los recalibrados los pide la app y los dibuja ella: §3.2. **Sólo en vivo**: en `mode: 'record'` lanza `UnknownOptionError` |
+| `gaze` | `GazeTracker` | ausente | El eyetracker, de `createGazeTracker()`. Con él, cada frame de kodec pasa por el eyetracker y, una vez calibrado, viaja con su bloque `gaze` (la mirada y dónde está el estímulo, en % de la ventana); sin él la captura no cambia. La calibración y los recalibrados los pide la app y los dibuja ella: §3.2. También puede llegar ya calibrado por `client.calibrateGaze()` (§3.2): sus frames llevan `gaze` desde el primero. Mientras un `calibrateGaze()` de cualquier cliente lo calibra, `captureProtocol` lanza `CalibrationInProgressError` antes de abrir la cámara. **Sólo en vivo**: en `mode: 'record'` lanza `UnknownOptionError` |
 | `signal` | `AbortSignal` | ausente | Cancela el arranque. Abortado antes de que `captureProtocol` resuelva, rechaza con `CaptureAbortedError` (`E_CAPTURE_ABORTED`; su `stage` dice dónde estaba) tras soltar lo abierto: la cámara, el micrófono, el hueco del par y, si ya se había llamado a `/context`, la sesión del Engine (el SDK espera a que esa llamada acabe y la cancela). Abortado después, no hace nada: termina con `abort()` o `stop()` del handle. En grabación, igual hasta que `captureProtocol` resuelve. En `captureBaseline` vale hasta que el último paquete sale hacia el Engine. Ver §7.2 |
 | `transcribe` | `false` | la del cliente | Esta captura **sin micrófono ni transcripción**, en un cliente que transcribe: la salida «seguir sin voz» sin crear otro cliente. **Sólo cabe `false`**: la transcripción se configura en el cliente (`createProtocolClient({ transcribe })`), y cualquier otro valor (`true`, un objeto, `null`, una cadena, `0`) rechaza con `UnknownOptionError` (`E_UNKNOWN_OPTION`) antes de tocar nada. Con `false` no se pide el micrófono, no se transcribe nada, el informe del arranque dice `transcription: 'not-requested'` y no salen para esta captura ni los avisos de `transcribeSteps` del cliente ni `transcription.off-on-voice-step`; los steps de voz llegan al Engine sin transcripción. Lo preparado con `prepare()`: la cara se adopta como siempre y la voz se suelta en cuanto el arranque adopta la cara (`prepared.speech: 'unused'`); no cuenta como fallo de la preparación. Una vez que una captura arrancó con lo preparado, ya no está: su cierre suelta la voz, así que tras un fallo de `first-frame` («no se ve la cara») un reintento vuelve a cargar la voz; `transcribe: false` sigue siendo la salida para no esperarla (la cara se carga otra vez, de la caché del navegador). **Sólo en vivo**: en `mode: 'record'` lanza `UnknownOptionError`, y `createRecordingClient` no la conoce |
 | `qualityFlags` | `false \| QualityFlagsConfig` | el del cliente | Los flags de calidad de esta captura: manda sobre el del cliente clave a clave, y `thresholds` campo a campo; `false` los apaga para esta captura. Un valor fuera de rango o una clave desconocida lanza `UnknownOptionError` antes de tocar nada. **Solo en vivo**: en `mode: 'record'` lanza `UnknownOptionError`. Ver §1.16 |
@@ -603,8 +607,8 @@ const check = await gaze.recalibrate({ onTarget: (t) => drawPoint(t) })   // 5 p
   `object-fit: contain`, con lo recortado de `cover`, y `null` sin `setStimulus`.
 - **Sin calibrar, los frames van sin `gaze`.** Un eyetracker que falla no corta la captura: el frame se
   envía igual, sin el bloque.
-- `calibrate()` y `recalibrate()` necesitan **la captura en marcha**, porque se alimentan de sus
-  frames. Devuelven un informe (`CalibrationReport`, `RecalibrationReport`) y quedan en `gaze.history`.
+- `calibrate()` y `recalibrate()` necesitan **una captura en marcha**, porque se alimentan de sus
+  frames: la de `captureProtocol`, o la de `client.calibrateGaze()`, que calibra antes de la baseline (abajo). Devuelven un informe (`CalibrationReport`, `RecalibrationReport`) y quedan en `gaze.history`.
   `recalibrate({ correct: false })` sólo mide cuánto se desvió la mirada, sin corregir. Los puntos por
   defecto son `DEFAULT_CALIBRATION_POINTS` y `DEFAULT_RECALIBRATION_POINTS`; `points` los cambia.
 - `createGazeTracker({ glasses: true })` es el modo gafas: recalibrados más largos y con mediana.
@@ -652,6 +656,30 @@ const r = await gaze.calibrate({
 - La mirada se recalcula **en cada refresco de pantalla** con la última cara de kodec, como el eyetracker original:
   su suavizado y sus tiempos están ajustados para eso. En la prueba de 8 cuadrantes: 96-98 % de
   acierto así, 85 % recalculando una vez por cara. Con la pestaña oculta el navegador no refresca y sólo cuenta cada cara.
+- **`client.calibrateGaze(opts)`: calibrar antes de la baseline.** Una captura propia del cliente en vivo
+  (`CalibrateGazeOptions`: `gaze`, `source` y `onTarget`; `points`, `managedBySdk` y `onNotice` como en
+  `calibrate()`; y `signal` y `onStarted`, como en `captureBaseline`): abre la cámara sin micrófono, alimenta el
+  tracker mientras corre `gaze.calibrate()`, deja de leer la cámara y resuelve con el `CalibrationReport` (también con
+  `ok: false`). `source` es `{ type: 'webcam' }` o `{ type: 'stream', stream }`, cuyas pistas nunca se paran;
+  `{ type: 'video' }` se rechaza. Nada llega al Engine y no se envía informe de arranque. El tracker se pasa luego a
+  `captureProtocol({ gaze })` ya calibrado: sus frames llevan `gaze` desde el primero, y cuando vuelven las caras tras
+  más de 1 000 ms sin ninguna el suavizado empieza de nuevo, así que el final de la calibración no pesa en el primer
+  step. Con `keepPrepared` toma prestada y devuelve la cara como una línea base (§1.14). Una a la vez por cliente y por
+  tracker (`CalibrationInProgressError`, `E_CALIBRATION_IN_PROGRESS`); opciones mal formadas, o una captura o una
+  línea base del cliente en marcha, `CalibrationRequestError` (`E_CALIBRATION_REQUEST`). Sólo en vivo: en
+  `mode: 'record'` lanza `UnknownOptionError`, y `createRecordingClient` no lo tiene. El flujo entero, sus errores
+  y cuánto dura: [`INTEGRATION.es.md`](INTEGRATION.es.md) §3.3, «Calibrar la mirada antes de la baseline».
+- **`gaze.calibratedWindow`**: la ventana (`{ width, height }`, `innerWidth` x `innerHeight`) al empezar la
+  calibración, si terminó `ok: true` (aunque el tamaño cambiara entretanto); `null` si no, sin calibración, y desde que
+  empieza una nueva (también `gaze.history.calibration`). `recalibrate()` no la cambia.
+- **`gaze.window-changed`** (`onWarning`): con un tracker calibrado, la captura compara el tamaño de la ventana
+  (`innerWidth` x `innerHeight`) con el de la calibración cuando lleva 500 ms quieto; con más de 4 px de diferencia en
+  algún lado, un aviso por episodio, con los dos tamaños. La mirada se sigue enviando. En el móvil, la barra de
+  direcciones al aparecer u ocultarse cambia `innerHeight` más de 4 px y lo dispara. Calla mientras el tracker no está
+  calibrado y mientras está en `calibrate()` o `recalibrate()`. Entra en pantalla completa antes de calibrar y mantenla;
+  el zoom del navegador también lo dispara. Tras el aviso, un `calibrate()` completo: que `recalibrate()` baste no está
+  medido. No ve una ventana movida a otro monitor del mismo tamaño, el zoom por pellizco, un iframe desplazado, ni otra
+  cámara o resolución.
 - **Sólo en vivo.** `gaze` en `mode: 'record'` o en `createRecordingClient` lanza `UnknownOptionError`:
   una grabación se procesa más tarde, sin la pantalla en la que se calibró.
 - ⚠️ **Con el modelo anterior (un portátil, una persona):** error de 7-9
@@ -773,6 +801,7 @@ hacen falta mucho.
 | `StepDurationError` | El error `E_STEP_DURATION` de `stepDurations: 'enforce'` (§1.13). Un `ProtocolUsageError`, como los demás errores de uso. También en `@neurologyca/capture/record` |
 | `StepTiming`, `StepDurationsMode` | Los tipos de `session.stepTiming()` y de la opción `stepDurations` (§1.13). También en `@neurologyca/capture/record` |
 | `createGazeTracker(opts?)`, `DEFAULT_CALIBRATION_POINTS`, `DEFAULT_RECALIBRATION_POINTS` | El eyetracker que se pasa como `captureProtocol({ gaze })`, y sus rejillas por defecto: 25 puntos para calibrar y 5 para recalibrar (§3.2) |
+| `CalibrateGazeOptions`, `CalibrationRequestError`, `CalibrationInProgressError` | Las opciones de `client.calibrateGaze()` y lo que lanza antes de abrir la cámara: `E_CALIBRATION_REQUEST` (opciones mal formadas, o una captura o una línea base del cliente en marcha) y `E_CALIBRATION_IN_PROGRESS` (una calibración ya en marcha en ese cliente o en ese tracker). Los dos son `ProtocolUsageError` (§3.2; [`INTEGRATION.es.md`](INTEGRATION.es.md) §7.2) |
 | `consumeSse(stream, onEvent)` | Lector de SSE puro: consume un `ReadableStream` y llama a `onEvent(event, data)` por cada trama, con el JSON ya parseado. Sin `fetch` y sin DOM. Tiene un tope de 4 MB de búfer, para que un stream que nunca cierre una trama no se coma la memoria de la pestaña |
 | `PlanStep.pid` | **Experimental** (sólo se envía con `stepOrder: 'any'`, [`INTEGRATION.es.md` §3.7](INTEGRATION.es.md#37--experimental)). El id público del step en el guion del Engine, en todo plan (`plan.steps[].pid`); `null` cuando el Engine no lo manda. Con `stepOrder: 'any'` viaja como `stepPid` en los paquetes del step (§3); con `'strict'` nada lo envía |
 
@@ -818,7 +847,7 @@ propia copia de las clases.
 
 ### 7.2 · El arranque: `startup`, `onStartupStage`, `signal` y su informe
 
-Todo `captureProtocol()` —en vivo y en grabación— y todo `captureBaseline()` tienen un **arranque**: lo que pasa desde que la llamada se acepta hasta que resuelve o rechaza. Una opción mal puesta se rechaza antes del arranque, sin etapas ni informe. Un rechazo de las lecturas del Engine (`E_SESSION_DIRTY`, la cadencia, una posición ocupada, un `captureId` en uso) tampoco cuenta como arranque: `engine-setup` termina `failed` con `reason: 'refused'` y no hay informe. Lo gobiernan dos opciones del cliente, `startup` (`StartupOptions`) y `onStartupStage`, en `createProtocolClient` y en `createRecordingClient` (no se pueden pasar a `captureProtocol()`), y una de cada captura, `signal` (§3). Una clave desconocida, también anidada, lanza `E_UNKNOWN_OPTION` al construir el cliente. Cómo se usan juntas, con un ejemplo que corre: [`INTEGRATION.es.md` §3.6](INTEGRATION.es.md#36--pantalla-de-preparación-y-arranque-lento).
+Todo `captureProtocol()` —en vivo y en grabación— y todo `captureBaseline()` y `client.calibrateGaze()` tienen un **arranque**: lo que pasa desde que la llamada se acepta hasta que resuelve o rechaza. Una opción mal puesta se rechaza antes del arranque, sin etapas ni informe. Un rechazo de las lecturas del Engine (`E_SESSION_DIRTY`, la cadencia, una posición ocupada, un `captureId` en uso) tampoco cuenta como arranque: `engine-setup` termina `failed` con `reason: 'refused'` y no hay informe. Lo gobiernan dos opciones del cliente, `startup` (`StartupOptions`) y `onStartupStage`, en `createProtocolClient` y en `createRecordingClient` (no se pueden pasar a `captureProtocol()`), y una de cada captura, `signal` (§3). Una clave desconocida, también anidada, lanza `E_UNKNOWN_OPTION` al construir el cliente. Cómo se usan juntas, con un ejemplo que corre: [`INTEGRATION.es.md` §3.6](INTEGRATION.es.md#36--pantalla-de-preparación-y-arranque-lento).
 
 #### `startup`
 
@@ -847,7 +876,7 @@ Se llama en cada cambio de una etapa, con un `StartupStageEvent`. Lo que no se s
 | Campo | Qué es |
 |---|---|
 | `startupId` | Aleatorio por arranque; el mismo que lleva su informe |
-| `kind` | De qué arranque es el evento: `'capture'`, `'baseline'` o `'prepare'` (una preparación). Con una preparación en marcha pueden llegar eventos de dos `startupId` intercalados |
+| `kind` | De qué arranque es el evento: `'capture'`, `'baseline'`, `'prepare'` (una preparación) o `'calibration'` (`client.calibrateGaze()`). Con una preparación en marcha pueden llegar eventos de dos `startupId` intercalados |
 | `stage` / `parent` | La etapa (tabla de abajo) o una sub-etapa de la carga de kodec (`STARTUP_SUB_STAGES`: `vision-runtime`, `face-asset` y `vision-create` bajo `face-model`; `stt-library`, `stt-weights`, `stt-runtime`, `stt-session` y `vad` bajo `speech`). `parent` es la etapa de una sub-etapa y `null` en las siete etapas. Una sub-etapa trae `pending` (`'provisional-video-veto'` o `'another-load'`) cuando espera, su `ms` puede ser `null` y no trae frase (`messageKey` `null`). Una sub-etapa dice la última palabra de kodec (puede volver de `failed` a `running` si kodec reintenta); cuando su etapa termina, las que siguen abiertas se cierran con el estado y el motivo de su etapa, y lo que kodec diga después ya no cuenta |
 | `status` / `reason` / `blocker` | Su estado; `reason` sólo con `failed`, `blocker` sólo con `skipped` |
 | `ms` | Lo que lleva o llevó la etapa (0 si nunca empezó); en `face-model`, desde la cámara concedida. En una sub-etapa, el de kodec, o `null` si no lo sabe |
@@ -857,7 +886,7 @@ Se llama en cada cambio de una etapa, con un `StartupStageEvent`. Lo que no se s
 
 #### Las etapas
 
-`STARTUP_STAGES` las lista en orden. Una grabación sólo pasa por `engine-setup`, `device`, `camera` y `engine-session`.
+`STARTUP_STAGES` las lista en orden. Una grabación sólo pasa por `engine-setup`, `device`, `camera` y `engine-session`. Una calibración pasa por `engine-setup`, `device`, `camera`, `face-model`, `first-frame` y `speech` (siempre `skipped`, con `'not-requested'`), nunca por `engine-session`: no llega `startup.ready`, y su arranque termina con el primer `onTarget` u `onNotice`.
 
 | Etapa | Empieza | Termina `done` | Termina `failed` o `skipped` |
 |---|---|---|---|
@@ -866,7 +895,7 @@ Se llama en cada cambio de una etapa, con un `StartupStageEvent`. Lo que no se s
 | `camera` | `getUserMedia` | Pista concedida | Un error de cámara (`error`) o un abort; con una fuente `stream` o `video`, `skipped` con `blocker: 'not-requested'` |
 | `face-model` | Cámara concedida | Modelo visual listo | `vision.totalMs` (`timeout`), un error de carga (`error`), kodec se niega a arrancar con la fuente antes de cargar nada (`unsupported`) o un abort |
 | `first-frame` | Tras `face-model` | Primer fotograma | 15 s sin fotograma (`timeout`), un `<video>` que no arranca (`unsupported`) o un abort |
-| `speech` | Al empezar a arrancar la voz | La voz lista | `speech.totalMs` (`timeout`), un error (`error`) o un abort; `skipped` con el `blocker` de kodec si la puerta dice que no, o con `'not-requested'` sin transcripción (siempre en `captureBaseline`). En una preparación, además, `'not-prepared'` (la voz no se adelantó en este dispositivo o nivel; la captura la descargará al empezar) y `'gate-timeout'` (la puerta de la voz no contestó dentro de `gateMs`, contado desde la llamada); ninguno de los dos lleva frase |
+| `speech` | Al empezar a arrancar la voz | La voz lista | `speech.totalMs` (`timeout`), un error (`error`) o un abort; `skipped` con el `blocker` de kodec si la puerta dice que no, o con `'not-requested'` sin transcripción (siempre en `captureBaseline` y en una calibración). En una preparación, además, `'not-prepared'` (la voz no se adelantó en este dispositivo o nivel; la captura la descargará al empezar) y `'gate-timeout'` (la puerta de la voz no contestó dentro de `gateMs`, contado desde la llamada); ninguno de los dos lleva frase |
 | `engine-session` | Tras `speech` | La llamada resuelve | `/context` o `/query` fallan (`error`) o un abort. En `captureBaseline` cubre la captura entera, hasta la respuesta del Engine; en grabación, también abrir una fuente `stream` o `video` |
 
 **Estados** (`StartupStageStatus`): `pending`, `running`, `stalled` (no es final: una sub-etapa vuelve a `running` con el siguiente byte, y su etapa cuando ninguna sigue atascada), `done`, `failed` y `skipped`. **Motivos de `failed`** (`StartupFailReason`): `timeout`, `network`, `aborted`, `refused`, `unsupported`, `integrity` y `error`; una sub-etapa trae el de kodec (`timeout`, `aborted`, `network`, `integrity` o `error`), también cuando `CaptureStartError.reason` dice `'error'`. Un atasco no termina nada, así que no es un motivo. Una sub-etapa ya completa (`bytes` igual a `total`) que kodec marque `stalled` mientras otra sigue descargando queda así en su registro, pero no atasca su etapa ni avisa.
@@ -942,7 +971,7 @@ El informe lo resume en `capture`: `'unsupported'` si falla una comprobación de
 
 #### El informe: `SessionReport.startup`
 
-Cada arranque produce un `StartupReport`: JSON plano, el mismo que se envía a `report.url` y el que llega en `SessionReport.startup` (en vivo y en `captureBaseline`). Se congela al resolver o rechazar la llamada y ya no cambia: un `stop()` horas después no lo toca. `SessionReport.startup` es `null` sólo en una repetición (`replayRecording`). La grabación no emite `SessionReport`: su informe sólo te llega por `report.url`.
+Una calibración (`client.calibrateGaze()`) no congela informe: nada va a `report.url`, no tiene `SessionReport`, y `StartupReport.kind` nunca dice `'calibration'`. Todo otro arranque produce un `StartupReport`: JSON plano, el mismo que se envía a `report.url` y el que llega en `SessionReport.startup` (en vivo y en `captureBaseline`). Se congela al resolver o rechazar la llamada y ya no cambia: un `stop()` horas después no lo toca. `SessionReport.startup` es `null` sólo en una repetición (`replayRecording`). La grabación no emite `SessionReport`: su informe sólo te llega por `report.url`.
 
 | Campo | Qué es |
 |---|---|

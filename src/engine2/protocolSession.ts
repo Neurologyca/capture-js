@@ -36,6 +36,7 @@ import { CodecFacts } from '../codecFacts'
 import { StepDiscards, composeStepsTranscription } from '../stepTranscription'
 import type { BackendFrame, ChannelSelection, HciMeans, LiveLandmarks, LiveSignal, LiveSignals } from '../types'
 import type { GazeTracker } from '../gaze/gazeTracker'
+import { watchGazeWindow, type GazeWindowLike } from '../gaze/windowWatch'
 import { StepBatcher, MIN_FINAL_GAP_MS, FINAL_FLUSH_LEAD_MS, type SendOutcome } from './stepBatcher'
 import { assertVideoPlaying, isStallOfEndedVideo } from './videoGuard'
 import { Engine2Transport } from './transport'
@@ -568,6 +569,8 @@ export interface SessionDeps {
   
   
   /** @internal */ keeper?: SessionKeeper
+  
+  /** @internal */ _gazeWindow?: GazeWindowLike | null
 }
 
 
@@ -1224,6 +1227,11 @@ async function openProtocolSession(
   
   
   state.attachSource(source)
+  
+  if (opts.gaze) {
+    const win = deps._gazeWindow !== undefined ? deps._gazeWindow : (typeof window !== 'undefined' ? window : null)
+    state.attachGazeWindowWatch(watchGazeWindow(opts.gaze, (w) => deps.onWarning?.(w), win))
+  }
   
   
   
@@ -1946,6 +1954,16 @@ class SessionState {
   }
 
   attachSource(source: FrameSource): void { this.source = source }
+
+  
+  private unwatchGazeWindow: (() => void) | null = null
+  attachGazeWindowWatch(stop: () => void): void { this.unwatchGazeWindow = stop }
+  
+  
+  private closeGazeWindowWatch(): void {
+    try { this.unwatchGazeWindow?.() } catch {   }
+    this.unwatchGazeWindow = null
+  }
 
   
   
@@ -3093,6 +3111,7 @@ class SessionState {
         this.drainForReport()        
         try { this.source?.stop() } catch {   }
         this.closeQualityWatch()      
+        this.closeGazeWindowWatch()
         this.captureSttDiagnostics()
         if (this.stt) { try { await this.stt.stop() } catch {   } }
         if (this.shouldCancelInvalid()) await this.cancelOnce()
@@ -3114,6 +3133,7 @@ class SessionState {
       try { this.source?.stop() } catch {   }
       
       this.closeQualityWatch()
+      this.closeGazeWindowWatch()
       this.captureSttDiagnostics()   
       if (this.stt) { try { await this.stt.stop() } catch {   } }
 
@@ -3717,6 +3737,7 @@ class SessionState {
     
     try { this.source?.stop() } catch {   }
     this.closeQualityWatch()       
+    this.closeGazeWindowWatch()
     this.captureSttDiagnostics()   
     
     
@@ -3893,6 +3914,7 @@ class SessionState {
       try { this.abortCtrl.abort() } catch {   }
       try { this.runWake?.() } catch {   }
       try { this.unwatchVideoEnd?.(); this.unwatchVideoEnd = null } catch {   }
+      this.closeGazeWindowWatch()   
       try { this.cutAnalyzeStream?.() } catch {   }
       try { this.source?.stop() } catch {   }
       try { void this.stt?.stop().catch(() => {   }) } catch {   }

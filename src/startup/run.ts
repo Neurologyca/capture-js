@@ -12,7 +12,7 @@ import { createStartupReportSender } from './sender'
 import { KODEC_DEFAULT_STALL_MS, StartupTracker } from './tracker'
 import type {
   CacheState, PartialReason, PreparedBlock, PrepareLevel, ResolvedStartup, StartupFailReason, StartupOutcome, StartupReport, StartupStage,
-  StartupStageEvent,
+  StartupRunKind, StartupStageEvent,
 } from './types'
 
 /** @internal */
@@ -31,7 +31,7 @@ export interface StartupSeams {
 }
 
 export interface StartupRunDeps {
-  kind: StartupReport['kind']
+  kind: StartupRunKind
   
   mode: StartupReport['mode']
   
@@ -104,7 +104,7 @@ export interface StartupRun {
   
   
   
-  abandon(): StartupReport
+  abandon(): StartupReport | null
   
   
   
@@ -155,8 +155,8 @@ export function beginStartup(deps: StartupRunDeps): StartupRun {
   let lastPartial: StartupReport | null = null
   
   
-  const onlyFor = (kinds: StartupReport['kind'] | readonly StartupReport['kind'][], note: string): void => {
-    const ok: readonly StartupReport['kind'][] = typeof kinds === 'string' ? [kinds] : kinds
+  const onlyFor = (kinds: StartupRunKind | readonly StartupRunKind[], note: string): void => {
+    const ok: readonly StartupRunKind[] = typeof kinds === 'string' ? [kinds] : kinds
     if (!ok.includes(deps.kind)) throw new Error(`internal: ${note}() on a ${deps.kind} startup (only on ${ok.join(' or ')})`)
   }
 
@@ -203,21 +203,25 @@ export function beginStartup(deps: StartupRunDeps): StartupRun {
   }
 
   const build = (seq: number, outcome: StartupReport['outcome'], partialReason: StartupReport['partialReason'],
-    transcriptionGate: StartupReport['transcriptionGate'], device: DeviceDiagnosis | null): StartupReport => buildStartupReport({
-    tracker, kind: deps.kind, mode: deps.mode, seq, outcome, partialReason, startedAtWall, only: deps.stages,
-    level, cutBy, prepared, kept, estimatedSpeechMs: speechEstimate(device), transcription,
-    totalMs: Math.max(0, deps.now() - startedAt),
-    kodecVersion: deps.kodecVersion, speechRequested: deps.speechRequested,
-    device: device ? device.checks : [], capture: device ? device.capture : null, learned: device ? device.learned : null,
-    transcriptionGate,
-    userAgent: seams && 'userAgent' in seams ? seams.userAgent ?? null : browserUserAgent(),
-    includeUserAgent: startup.includeUserAgent,
-    context: startup.report?.context ?? null,
-  })
+    transcriptionGate: StartupReport['transcriptionGate'], device: DeviceDiagnosis | null): StartupReport => {
+    if (deps.kind === 'calibration') throw new Error('internal: a calibration startup freezes no report')
+    return buildStartupReport({
+      tracker, kind: deps.kind, mode: deps.mode, seq, outcome, partialReason, startedAtWall, only: deps.stages,
+      level, cutBy, prepared, kept, estimatedSpeechMs: speechEstimate(device), transcription,
+      totalMs: Math.max(0, deps.now() - startedAt),
+      kodecVersion: deps.kodecVersion, speechRequested: deps.speechRequested,
+      device: device ? device.checks : [], capture: device ? device.capture : null, learned: device ? device.learned : null,
+      transcriptionGate,
+      userAgent: seams && 'userAgent' in seams ? seams.userAgent ?? null : browserUserAgent(),
+      includeUserAgent: startup.includeUserAgent,
+      context: startup.report?.context ?? null,
+    })
+  }
 
   
   
-  const sender = startup.report ? createStartupReportSender({ url: startup.report.url, on: startup.report.on, seams }) : null
+  
+  const sender = startup.report && deps.kind !== 'calibration' ? createStartupReportSender({ url: startup.report.url, on: startup.report.on, seams }) : null
   const doc = seams?.doc ?? (typeof document !== 'undefined' ? document : undefined)
   const win = seams?.win ?? (typeof window !== 'undefined' ? window : undefined)
   let sentThisHiddenEpisode = false
@@ -273,6 +277,7 @@ export function beginStartup(deps: StartupRunDeps): StartupRun {
       const transcriptionGate = gate ?? (device?.gate ? { ...device.gate, pending: false } : null)
       const { outcome, partialReason } = ownOutcome ?? startupOutcome({ settled, error, speechRequested: deps.speechRequested, stages })
       stopPartials()
+      if (deps.kind === 'calibration') return null
       frozen = deepFreeze(build(partials + 1, outcome, partialReason, transcriptionGate, device))
       sender?.send(frozen)
       return frozen
@@ -293,13 +298,13 @@ export function beginStartup(deps: StartupRunDeps): StartupRun {
     },
     noteCutBy() { onlyFor('prepare', 'noteCutBy'); if (!closed) cutBy = 'capture' },
     
-    notePrepared(block) { onlyFor(['capture', 'baseline'], 'notePrepared'); if (!closed) prepared = { ...block } },
+    notePrepared(block) { onlyFor(['capture', 'baseline', 'calibration'], 'notePrepared'); if (!closed) prepared = { ...block } },
     noteEstimatedSpeechMs(ms) {
-      if (deps.kind === 'baseline') throw new Error('internal: noteEstimatedSpeechMs() on a baseline startup (no speech)')
+      if (deps.kind === 'baseline' || deps.kind === 'calibration') throw new Error(`internal: noteEstimatedSpeechMs() on a ${deps.kind} startup (no speech)`)
       if (!closed) { estimatedSpeechMs = ms; estimateFrom = null }
     },
     estimateSpeechAtFreeze(speechWeights) {
-      if (deps.kind === 'baseline') throw new Error('internal: estimateSpeechAtFreeze() on a baseline startup (no speech)')
+      if (deps.kind === 'baseline' || deps.kind === 'calibration') throw new Error(`internal: estimateSpeechAtFreeze() on a ${deps.kind} startup (no speech)`)
       if (!closed) estimateFrom = { speechWeights }
     },
     noteTranscription(t) { onlyFor('prepare', 'noteTranscription'); if (!closed) transcription = t },
@@ -307,7 +312,13 @@ export function beginStartup(deps: StartupRunDeps): StartupRun {
     noteKept() { onlyFor('prepare', 'noteKept'); if (!closed) kept = true },
     diagnosisSettled: () => settled.then(() => deviceNow()),
     abandon() {
-      if (closed) return frozen as StartupReport
+      if (closed) return frozen
+      if (deps.kind === 'calibration') {
+        closed = true
+        if (timer !== undefined) clearTimeout(timer)
+        stopPartials()
+        return null
+      }
       if (!sentThisHiddenEpisode || lastPartial === null) { sentThisHiddenEpisode = true; sendPartial() }
       let last = lastPartial
       if (last === null) {

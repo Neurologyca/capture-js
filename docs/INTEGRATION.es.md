@@ -46,7 +46,7 @@ En los tres:
 | Asunto | Tú | SDK / `capture-server` |
 |---|---|---|
 | Cómo se ve todo (pantallas, textos de interfaz, idioma) | ✔ | — |
-| Recoger el consentimiento **antes** de `captureProtocol`/`captureBaseline`, y llamarlos sólo desde un gesto de la persona | ✔ ([`PRIVACY.es.md` §8](PRIVACY.es.md#8--consentimiento)) | — (abre cámara y micrófono en esa llamada) |
+| Recoger el consentimiento **antes** de `captureProtocol`/`captureBaseline`/`calibrateGaze`, y llamarlos sólo desde un gesto de la persona | ✔ ([`PRIVACY.es.md` §8](PRIVACY.es.md#8--consentimiento)) | — (abre la cámara en esa llamada, y el micrófono cuando toca; `calibrateGaze` sólo la cámara) |
 | Cuánto dura un step cuando el Engine no lo dice | ✔ | — |
 | Quién cierra un step (tope, botón, vídeo) | ✔, con `responseClock` como dato | — |
 | Comprobar la duración de cada step contra el mínimo y el máximo del Engine | — | ✔ (`stepDurations`, §6) |
@@ -1063,7 +1063,7 @@ El navegador no lleva token: el proxy de §2.1 pone el suyo. Cómo se ve cada st
 los datos del step (§6).
 
 ⚠️ **El consentimiento es tuyo, y va antes de la llamada.** El SDK abre la cámara —y el micrófono si hay transcripción
-(en grabación, siempre)— cuando tu código llama a `captureProtocol` (o a `captureBaseline`), no antes y sin preguntar
+(en grabación, siempre)— cuando tu código llama a `captureProtocol` (o a `captureBaseline`, o a `calibrateGaze`, que sólo abre la cámara), no antes y sin preguntar
 nada. Recoge el consentimiento **antes** de esa llamada y hazla sólo desde un gesto de la persona (un clic en tu botón,
 después de aceptar): nada en el SDK garantiza ese momento, solo tú
 ([`PRIVACY.es.md` §8](PRIVACY.es.md#8--consentimiento)).
@@ -1132,7 +1132,7 @@ silencio, con 200. El constructor lanza si falta, y lanza también si le pasas u
 motivo escrito en el mensaje. `triggerAnalysis` es el único de esos que **volvió, pero por captura**:
 ver «Capturar sin interpretación», más abajo.
 
-El handle expone siete cosas:
+El handle expone ocho cosas:
 
 | Método | Qué hace |
 |---|---|
@@ -1143,6 +1143,7 @@ El handle expone siete cosas:
 | `getBaselineInfo(userId)` | El baseline del usuario, o `null` si no tiene |
 | `openStream(userProtocolId, opts?)` | Abre el stream de la asignación antes de su captura, para oír los eventos del baseline; el `captureProtocol` de ese `userProtocolId` en este cliente reutiliza su conexión. Ver §3.3, «Baseline antes de la captura» |
 | `captureBaseline(opts)` | Graba el baseline del usuario y lo manda al Engine. `{ userId, source, durationMs?, onStarted?, onProgress?, signal?, qualityFlags?, onQualityFlags?, stopOn? }`. `durationMs` por defecto **30 000**, rango `[1 000, 60 000]`, entero — fuera de ahí lanza `BaselineRequestError` (§7.2) **antes** de abrir la cámara. Devuelve `{ complete, missingOrders, packetsReceived, packetsExpected, framesSent, framesReceived, framesReceivedWithoutFeaturesMeta, framesReceivedWithoutFace, framesSentWithoutFeaturesMeta, framesWithoutPose, framesSentWithoutFace, framesMalformedDropped, packets, baselineAttemptId?, qualityFlags }`. `baselineAttemptId` es el id del Engine para el intento (ausente cuando no lo manda; §3.3, «Baseline antes de la captura»). `complete` es `true` (el Engine confirmó la secuencia entera) o `null` (el Engine no lo informó); **nunca `false`**, porque una captura incompleta lanza `BaselineIncompleteError` (§7.2) en lugar de resolver — `framesReceivedWithoutFeaturesMeta` es lo que el SERVIDOR confirmó (`null` si no lo dijo); `framesReceivedWithoutFace` es el número de frames sin cara que contó el SERVIDOR, sumado en sus respuestas (`null` si no lo dijo); `framesSentWithoutFeaturesMeta` es lo que EL CLIENTE contó él mismo entre lo que sí mandó, nunca `null`; `framesWithoutPose` cuenta los frames ENVIADOS con cara y sin `headPose`; `framesSentWithoutFace`, los enviados sin cara (landmarks y blendshapes vacíos, `headPose: null`, sin `rppg`); `framesMalformedDropped`, los que NO se mandaron porque landmarks y blendshapes no concordaban (aviso `frames.malformed`). `qualityFlags` (`false` o `{ thresholds?, raiseMs?, clearMs?, gapMs? }`) apaga o ajusta los flags de calidad; un valor fuera de rango lanza `BaselineRequestError` y una clave desconocida `UnknownOptionError`, los dos **antes** de abrir la cámara. Vigilan desde el frame siguiente al primero con cara y pose hasta que se cierra la ventana: `onQualityFlags` salta con cada cambio en ese tramo, con `stepOrder: null`; el `qualityFlags` del resultado es su resumen (`steps: []`), `null` con `qualityFlags: false`; y `SessionReport.hiddenMs` cubre el mismo tramo. `stopOn` (`{ [flag]: ms }`, apagado por defecto) corta la línea base en ese tramo en cuanto un flag lleva levantado esos ms, contados desde que se levanta (así que `raiseMs + ms` sin cara para `no-face`): la promesa rechaza con `CaptureQualityError` (`flag`, `ms`) y **no se envía el Final**; los flags por frame cuentan tiempo de medio y un hueco o una pestaña oculta cortan su racha, `hidden` y `no-frames` cuentan tiempo de pared (`no-frames` nunca corta una pestaña oculta; `hidden` corta como tarde al volver, porque una pestaña oculta ralentiza los temporizadores); un flag que no se puede evaluar nunca corta. Un flag desconocido lanza `UnknownOptionError`, una duración que no es un número finito > 0 o un `stopOn` con `qualityFlags: false` lanza `BaselineRequestError`, los dos **antes** de abrir la cámara. Una sola captura por `userId` a la vez en esta página — una segunda mientras la primera sigue en vuelo también lanza `BaselineRequestError` (§7.2) |
+| `calibrateGaze(opts)` | Calibra el tracker de la mirada antes de la baseline, como captura propia: abre la cámara, alimenta el tracker mientras `gaze.calibrate()` enseña sus puntos, para y resuelve con el `CalibrationReport` (también con `ok: false`). `{ gaze, source, onTarget, points?, managedBySdk?, onNotice?, signal?, onStarted? }` (`CalibrateGazeOptions`). No manda nada al Engine ni abre el micrófono. Sólo en vivo. Ver §3.3, «Calibrar la mirada antes de la baseline» |
 
 La sesión se conduce por steps:
 
@@ -1769,6 +1770,86 @@ Cuánto vive un handle:
   id del intento: su `isValid` ya exige `valid` (arriba). Una captura que se engancha a un handle cuyo stream conectó y
   luego no deja de fallar recibe el texto de `stream.unavailable` pensado para un stream que nunca se abrió (que no pudo
   abrir `/stream/{userProtocolId}`, que revises el proxy): el stream sí se abrió, y después cayó.
+
+#### Calibrar la mirada antes de la baseline: `client.calibrateGaze`
+
+El eyetracker (`createGazeTracker`, [`SDK-OPTIONS.es.md`](SDK-OPTIONS.es.md) §3.2) se alimenta de los frames de la
+cámara: dentro de `captureProtocol` lo alimenta la captura. Para calibrarlo **antes** de la baseline, cuando aún no hay
+ninguna captura en marcha, `client.calibrateGaze(opts)` es una captura propia: abre la cámara, pasa cada cara al tracker
+mientras `gaze.calibrate()` enseña sus puntos, deja de leer la cámara y resuelve con el `CalibrationReport`. No manda nada al
+Engine (ni petición, ni sesión, ni stream, ni informe de arranque), no abre el micrófono y no produce
+`SessionReport`. El tracker calibrado se pasa luego a `captureProtocol({ gaze })`, y sus frames llevan `gaze` desde el
+primero; los recalibrados siguen dentro del protocolo, como siempre.
+
+```ts runnable calibration
+import { createProtocolClient, createGazeTracker, type CalibrationNotice, type CalibrationTarget } from '@neurologyca/capture'
+
+declare const camera: MediaStream   // the camera your page opened, kept open for the three captures
+declare const ui: {
+  drawPoint(t: CalibrationTarget | null): void; showNotice(n: CalibrationNotice | null): void; askToRepeat(): Promise<void>
+}
+
+const client = createProtocolClient({ baseUrl: '/engine', taxonomy: { contextId: 'your_context_id' }, keepPrepared: true })
+const source = { type: 'stream' as const, stream: camera }
+const gaze = createGazeTracker()
+const userId = 'user-7'
+const userProtocolId = '9f8e7d6c-5b4a-4321-8fed-cba987654321'
+const protocolMechanicId = '1a2b3c4d-0000-4000-8000-000000000001'
+
+// Only from the person's click, after consent, in fullscreen.
+let report = await client.calibrateGaze({ gaze, source, managedBySdk: true, onTarget: ui.drawPoint, onNotice: ui.showNotice })
+if (!report.ok) {
+  await ui.askToRepeat()
+  report = await client.calibrateGaze({ gaze, source, onTarget: ui.drawPoint })
+}
+await client.captureBaseline({ userId, source })
+const session = await client.captureProtocol({ userProtocolId, protocolMechanicId, source, gaze })
+await gaze.recalibrate({ onTarget: ui.drawPoint })   // a short one, before the first step
+// the steps, with gaze.setStimulus(...) around each one, then:
+await session.stop()
+client.release()
+```
+
+Qué hace el ejemplo, y por qué:
+
+- **El orden.** `createProtocolClient({ keepPrepared: true })` → `calibrateGaze({ gaze, source })` → leer el informe →
+  `captureBaseline({ userId, source })` → `captureProtocol({ …, gaze, source })` → un `gaze.recalibrate()` corto antes
+  del primer step → los estímulos → `client.release()`. Con `keepPrepared` la calibración toma prestado y devuelve el
+  modelo de la cara como una baseline, así que se carga una vez para las tres capturas; sin la opción, tres veces.
+  `client.release()` va al final, como en todo cliente con la opción.
+- **La misma cámara y la misma `source` en las tres llamadas.** Abre la cámara una vez y pásala como
+  `{ type: 'stream', stream }`: el SDK nunca para las pistas de un `stream` que le pasas, así que sigue abierta entre
+  las llamadas. Otra cámara u otra resolución entre la calibración y el protocolo mueve la mirada, y nada lo avisa.
+- **Leer el informe.** `ok`, `warnings` (`low-frame-rate`, `weak-vertical-signal`, `head-moved`, `glasses`), y
+  `samples` frente a `points × 15` (15 muestras por punto) junto a `quality.framesPerSecond`: con 10 muestras ya sale
+  `ok: true`, así que un `ok` con muchas menos muestras que `points × 15` vio poco la cara. `ok: false` resuelve; no
+  lanza.
+- **Repetir es volver a llamar con el mismo `gaze`.** Una calibración nueva borra la anterior al empezar, así que una
+  repetición que falla deja `gaze.calibrated` en `false`; si quieres la anterior, guarda `gaze.history` antes de
+  llamar. Con `managedBySdk: true` el SDK repite una vez por su cuenta cuando puede ayudar.
+- **Cuánto dura.** ~41 s con los 25 puntos por defecto; hasta ~93 s con `managedBySdk` y una repetición. El
+  recalibrado corto, ~14 s.
+- **El arranque** tiene las etapas de la baseline sin `engine-session`: `engine-setup`, `device`, `camera`,
+  `face-model`, `first-frame`, y `speech` siempre `skipped`. `onStartupStage` las recibe con
+  `kind: 'calibration'`; no llega `startup.ready` y no se envía informe de arranque, ni con `startup.report`. El
+  arranque termina con el primer `onTarget` (o `onNotice`, con `managedBySdk`).
+- **Errores, con los códigos de la baseline**, para que sirva el mismo manejo: sin cara a tiempo es `CaptureStartError`
+  (`E_CAPTURE`) con `stage: 'first-frame'`; un modelo de la cara que no carga, `stage: 'face-model'`; la cámara
+  perdida a mitad, `CaptureLostError` (`E_CAPTURE_LOST`); tu `signal`, `CaptureAbortedError` (`E_CAPTURE_ABORTED`). Y
+  dos propios, ambos antes de abrir la cámara: `CalibrationRequestError` (`E_CALIBRATION_REQUEST`) y
+  `CalibrationInProgressError` (`E_CALIBRATION_IN_PROGRESS`), §7.2. Una captura cuyo `stop()` rechazó con
+  `PlanIncompleteError` sigue en marcha hasta su `abort()`: hasta entonces `calibrateGaze` lanza
+  `E_CALIBRATION_REQUEST`.
+- **Sólo en vivo.** `createRecordingClient` no tiene `calibrateGaze`, a diferencia de `captureBaseline`, y en
+  `createProtocolClient({ mode: 'record' })` lanza `UnknownOptionError`.
+- **Pantalla completa antes de calibrar, y mantenerla.** La mirada sale en % de la ventana en la que se calibró
+  (`gaze.calibratedWindow`). Una captura con ese tracker avisa `gaze.window-changed` (`onWarning`) cuando la ventana
+  se queda quieta con otro tamaño; el zoom del navegador también lo dispara. La mirada se sigue enviando. Tras el aviso,
+  vuelve a calibrar con un `calibrate()` completo: que `recalibrate()` baste no está medido.
+- **Límites.** Nada avisa si la ventana pasa a otro monitor del mismo tamaño, con el zoom por pellizco, en un iframe
+  desplazado, ni con otra cámara o resolución. Un `stream` sacado de un archivo de vídeo no se distingue de una cámara,
+  así que se calibra aunque nadie siga los puntos. En el móvil, la barra de direcciones al aparecer u ocultarse cambia
+  `innerHeight` más de 4 px y dispara el aviso.
 
 ### 3.4 · Opciones del cliente
 
@@ -3762,9 +3843,11 @@ que de verdad las une, síncronas o no: llegan **directamente a quien llama**, n
 | `BaselineRequestError` | `E_BASELINE_REQUEST` | Lanzada por `client.captureBaseline()`, nunca por `captureProtocol`. **Antes** de abrir la cámara: un `durationMs` fuera de `[1 000, 60 000]` o que no es un entero, una duración de `stopOn` que no es un número finito > 0 o un `stopOn` con `qualityFlags: false`, o un `userId` vacío. **Durante** la subida, el servidor la rechaza por motivos que no son todos iguales — algunos fallan a la primera porque son deterministas (un `userId` que no existe en este tenant, casi siempre un id interno donde iba el `external_id`, el mismo valor que se manda como `user` en `POST /user-protocols`; frames vacíos o un `kpnfile` malformado; el catálogo sin protocolo de baseline configurado), otros sólo tras agotar sus reintentos (un 5xx o un fallo de red transitorio). Una **segunda** `client.captureBaseline()` para el **mismo `userId`** mientras la primera sigue en vuelo en esta página también lanza esto: el servidor resuelve la captura de baseline abierta por `app_user` a secas, así que dos a la vez se mezclan en una sola sesión |
 | `BaselineIncompleteError` | `E_BASELINE_INCOMPLETE` | **Todas las peticiones salieron bien y aun así no hay baseline.** El Engine sólo lo calcula si recibió la secuencia de paquetes entera; si falta alguno responde `202` igual y no calcula nada. El `Final` informa de ello y esto se lanza en vez de resolver como si hubiera ido bien. `missingOrders` lleva los `order` que no llegaron, o `null` cuando el que detecta el hueco es el propio SDK —compara los paquetes que mandó contra los que el Engine dice esperar, que es un caso que el Engine **no puede** ver porque deduce el total del `order` más alto recibido—. **No hay reintento posible:** los frames ya no están en memoria, hay que repetir la captura entera. `baselineAttemptId` lleva el id del intento, ausente cuando el Engine no lo mandó |
 | `StreamInUseError` | `E_STREAM_IN_USE` | Lo lanza `client.openStream()`, de forma síncrona, mientras una captura de ese `userProtocolId` usa el stream que este cliente tiene de ella: un handle con una captura escuchando en él, una captura con su propio stream, o la conexión de un handle cerrado que sigue viva para su captura. Vuelve a llamarlo cuando termine esa captura (§3.3, «Baseline antes de la captura») |
+| `CalibrationRequestError` | `E_CALIBRATION_REQUEST` | Lo lanza `client.calibrateGaze()` **antes** de abrir la cámara: sus opciones están mal formadas (un `gaze` que no es un tracker de `createGazeTracker()`, un `onTarget` que no es una función, `managedBySdk: true` sin `onNotice`, una `source` ausente o distinta de `{ type: 'webcam' }` o `{ type: 'stream', stream }`), o hay una captura o una baseline de este cliente en curso (una captura cuyo `stop()` rechazó con un error de uso, como `E_PLAN_INCOMPLETE`, sigue en curso hasta su `abort()`). Una clave desconocida es `E_UNKNOWN_OPTION` |
+| `CalibrationInProgressError` | `E_CALIBRATION_IN_PROGRESS` | Lo lanzan **antes** de abrir la cámara: `client.calibrateGaze()` mientras este cliente calibra, o mientras se calibra ese tracker de mirada (con un `calibrateGaze()` de cualquier cliente, o con su propio `calibrate()` o `recalibrate()`); `captureProtocol()` mientras este cliente calibra, o cuando su `gaze` lo está calibrando un `calibrateGaze()` de cualquier cliente; `captureBaseline()` mientras este cliente calibra. Espera a que termine la calibración |
 
 ⚠️ **`AnalysisFailedError` no es la única excepción de `client.analyze()` — hay otras
-DOS, y ninguna de las dos extiende `ProtocolUsageError`** (a diferencia de las veintitrés de arriba):
+DOS, y ninguna de las dos extiende `ProtocolUsageError`** (a diferencia de las veinticinco de arriba):
 
 | Clase | `code` | Cuándo |
 |---|---|---|

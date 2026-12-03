@@ -177,6 +177,9 @@ export type { BaselineCaptureOpts, BaselineCaptureResult, BaselineProgress } fro
 
 export { BaselineIncompleteError, BaselineRequestError } from './engine2/errors'
 
+export type { CalibrateGazeOptions } from './engine2/gazeCalibration'
+export { CalibrationRequestError, CalibrationInProgressError } from './engine2/errors'
+
 
 
 

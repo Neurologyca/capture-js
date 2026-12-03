@@ -48,6 +48,11 @@ export class GazePipeline {
     for (const k of INPUTS) e[k] = EMA_ALPHA * f[k] + (1 - EMA_ALPHA) * e[k]
   }
 
+  
+  resetEma(): void {
+    this.ema = null
+  }
+
   clearCalib(): void {
     this.samples = []
     this.model = null

@@ -127,6 +127,8 @@ export interface GazeTrackerOptions {
   now?: () => number
   /** @internal */
   _requestFrame?: (cb: () => void) => number
+  /** @internal */
+  _window?: { innerWidth: number; innerHeight: number } | null
 }
 
 export interface CalibrateOptions {
@@ -154,6 +156,10 @@ export interface GazeTracker {
   calibrate(o: CalibrateOptions): Promise<CalibrationReport>
   recalibrate(o: RecalibrateOptions): Promise<RecalibrationReport>
   readonly calibrated: boolean
+  
+  readonly calibratedWindow?: { width: number; height: number } | null
+  /** @internal */
+  readonly _busy?: boolean
   last(): GazeSample | null
   
   readonly history: { calibration: CalibrationReport | null; recalibrations: RecalibrationReport[] }
@@ -264,6 +270,9 @@ export function createGazeTracker(opts: GazeTrackerOptions = {}): GazeTracker {
   let lastRaw: GazeOutput | null = null
   let lastSample: GazeSample | null = null
   let busy = false
+  let calibratedWindow: { width: number; height: number } | null = null
+  let lastFaceAt: number | null = null
+  const win = opts._window !== undefined ? opts._window : (typeof window !== 'undefined' ? window : null)
   let stimulus: StimulusElement | null = null
   
   let collecting: { target: GazePoint; count: number } | null = null
@@ -284,6 +293,11 @@ export function createGazeTracker(opts: GazeTrackerOptions = {}): GazeTracker {
     const at = now()
     lastFrame = { at, frame }
     faces++
+    
+    if (features()) {
+      if (lastFaceAt !== null && at - lastFaceAt > REFRESH_LOOP_IDLE_MS) pipeline.resetEma()
+      lastFaceAt = at
+    }
     const s = advance(at)
     ensureRefreshLoop()
     return s
@@ -331,6 +345,7 @@ export function createGazeTracker(opts: GazeTrackerOptions = {}): GazeTracker {
     if (o.managedBySdk && !o.onNotice) throw new Error('gaze: managedBySdk needs onNotice to show the instructions')
     claim()
     const startedAt = Date.now()
+    const startWindow = win ? { width: win.innerWidth, height: win.innerHeight } : null
     const notice = async (n: CalibrationNotice) => {
       o.onTarget(null)
       o.onNotice!(n)
@@ -353,6 +368,7 @@ export function createGazeTracker(opts: GazeTrackerOptions = {}): GazeTracker {
       report = { ...report, startedAt, attempts, repeatedFor }
       history.calibration = report
       history.recalibrations = []
+      calibratedWindow = report.ok ? startWindow : null
       return report
     } finally {
       o.onTarget(null)
@@ -365,6 +381,9 @@ export function createGazeTracker(opts: GazeTrackerOptions = {}): GazeTracker {
   async function calibrateOnce(points: GazePoint[], o: CalibrateOptions): Promise<CalibrationReport> {
     const startedAt = Date.now()
     pipeline.clearCalib()
+    calibratedWindow = null
+    history.calibration = null
+    history.recalibrations = []
     pipeline.clearOnlineSamples()
     offset = { x: 0, y: 0 }
     const faces0 = faces, t0 = now()
@@ -474,6 +493,8 @@ export function createGazeTracker(opts: GazeTrackerOptions = {}): GazeTracker {
     calibrate,
     recalibrate,
     get calibrated() { return pipeline.isCalibrated() },
+    get calibratedWindow() { return calibratedWindow },
+    get _busy() { return busy },
     last: () => lastSample,
     history,
     setGlasses: (on: boolean) => { glasses = on },

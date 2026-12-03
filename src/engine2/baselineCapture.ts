@@ -1,30 +1,26 @@
 /* SPDX-License-Identifier: LicenseRef-Neurologyca-SDK-1.0 */
-import type { BackendFrame, ChannelSelection } from '../types'
-import type { FrameExtras } from '../quality/faceLuma'
-import { classifyFrameShape } from './frameShape'
+import type { ChannelSelection } from '../types'
 import {
-  KodecFrameSource, readVideoTrackSettings, SOURCE_ENDED_AT_START, WEBCAM_ENDED_AT_START, isKodecReloadStall, readVideoTrackState, type CaptureSource, type FrameSource, type FrameSourceCallbacks,
-  type KodecTuning, type ModelSelection, type SourceOpts,
+  readVideoTrackSettings, type CaptureSource, type FrameSource, type FrameSourceCallbacks, type KodecTuning, type ModelSelection,
+  type SourceOpts,
 } from '../frameSource'
 import { FrameClockMeter } from '../frameClockMeter'
 import { buildSessionReport, type SessionReport } from '../sessionReport'
 import { deviceForSource } from '../device'
 import { CodecFacts } from '../codecFacts'
 import { StepBatcher, type SendOutcome } from './stepBatcher'
-import { BaselineIncompleteError, BaselineRequestError, CaptureAbortedError, CaptureLostError, CaptureQualityError, CaptureStartError } from './errors'
-import { trackKind } from './trackKind'
-import { assertVideoPlaying, isStallOfEndedVideo } from './videoGuard'
-import { raceAbort } from '../startup/race'
+import { BaselineIncompleteError, BaselineRequestError, CaptureAbortedError, CaptureLostError, CaptureQualityError } from './errors'
 import {
-  beginStartup, CAMERA_STAGES, failAborted, failCameraStart, failStartup, stageInFlight, visionStart,
+  beginStartup, CAMERA_STAGES, failAborted, failCameraStart, failStartup, stageInFlight,
   type StartupRun, type StartupSeams,
 } from '../startup/run'
 import type { ResolvedStartup, StartupStage, StartupStageEvent } from '../startup/types'
 import { VERSION as KODEC_VERSION } from '@neurologyca/kodec'
 import { makeKodecProbe } from './startupKodecProbe'
-import type { KeptReturn, PreparedLoan } from './preparedSlot'
+import type { PreparedLoan } from './preparedSlot'
 import type { SessionKeeper } from './preparer'
-import { SessionLoan, faceContextLostWarning, isFaceReloadFailure, preparedFaceLostWarning, preparedNoticeFields, preparedNoticeWarning } from './sessionLoan'
+import { SessionLoan } from './sessionLoan'
+import { LOAN_SETTLE_CAP_MS, openLocalSource, type LocalSource } from './localSource'
 import type { Engine2Transport } from './transport'
 import type { ProtocolWarningEvent } from './types'
 import { resolveQualityConfig, resolveStopOn, type QualityFlagsOption, type ResolvedQualityConfig } from '../quality/config'
@@ -159,13 +155,8 @@ export interface BaselineDeps {
   /** @internal */ _document?: VisibilityDocument | null
 }
 
-const FIRST_FRAME_TIMEOUT_MS = 15_000
 
 const QUALITY_TICK_MS = 250
-
-const TRACK_POLL_MS = 250
-
-const LOAN_SETTLE_CAP_MS = 1_000
 
 const BASELINE_STAGES: readonly StartupStage[] = [...CAMERA_STAGES, 'engine-session']
 
@@ -268,11 +259,6 @@ async function runBaseline(
   }
   opts.signal?.addEventListener('abort', forwardAbort, { once: true })
   const releaseSignal = () => opts.signal?.removeEventListener('abort', forwardAbort)
-  
-  let phase: StartupStage = 'camera'
-  const stageNow = (): StartupStage => (run ? stageInFlight(run, BASELINE_STAGES) : undefined) ?? phase
-  const untilAbort = <T>(p: Promise<T>): Promise<T> => raceAbort(p, cut?.signal, () => new CaptureAbortedError(stageNow(), { midCapture: batcher != null }))
-  const vision = visionStart(run, deps.startup?.timeouts.vision ?? null)
 
   let framesSent = 0
   let framesWithoutPose = 0
@@ -296,9 +282,6 @@ async function runBaseline(
 
   const clock = new FrameClockMeter()
   const codecFacts = new CodecFacts()
-  const codecErrorCounts: Record<string, number> = {}
-  let firstFrameSeen = false
-  let firstFrameWaiters: (() => void)[] = []
   let batcher: StepBatcher | null = null
   
   
@@ -322,194 +305,84 @@ async function runBaseline(
   
   const device = deviceForSource(opts.source)
   let trackRead = false
-  const cbs: FrameSourceCallbacks = {
-    onCameraReady: vision.onCameraReady,
-    onFrame: (f: BackendFrame, extras?: FrameExtras) => {
-      if (!trackRead) {
-        trackRead = true
-        if (device) device.track = readVideoTrackSettings(source, opts.source)
-      }
-      clock.push(now(), f.clientTsMs)
-      
-      qualityCut(monitor?.frame(f, extras?.faceLuma ?? null, null) ?? null)
-      const shape = classifyFrameShape(f)
-      if (shape === 'face' && f.headPose != null && !firstFrameSeen) {
-        firstFrameSeen = true
-        for (const w of firstFrameWaiters) w()
-        firstFrameWaiters = []
-      }
-      if (batcher == null) return
-      
-      
-      
-      
-      if (shape === 'malformed') { framesMalformedDropped++; return }
-      if (shape === 'no-face') {
-        framesSentWithoutFace++
-        
-        
-        if (f.featuresMeta == null) framesSentWithoutFeaturesMeta++
-        const { rppg: _rppg, ...rest } = f
-        batcher.push({ ...rest, landmarks: [], blendshapes: [], headPose: null })
-        return
-      }
-      if (f.headPose == null) framesWithoutPose++
-      
-      
-      
-      
-      if (f.featuresMeta == null) framesSentWithoutFeaturesMeta++
-      batcher.push(f)
-    },
-    onStarted: opts.onStarted,
-    onCodecEvent: (name, detail) => {
-      
-      if (name === 'load-stage' && run) { try { run.tracker.loadStage(detail) } catch {   } }
-      codecFacts.note(name, detail); deps.onCodecEvent?.(name, detail)
-    },
-    onCodecError: (detail) => {
-      const code = (detail as { code?: string })?.code ?? 'unknown'
-      
-      
-      
-      if (lease && (code === 'prepared-stale' || code === 'prepared-already-adopted')) {
-        lease.notice(code, 'face')
-        try { deps.onWarning?.(preparedNoticeWarning(code, 'face', preparedNoticeFields(detail))) } catch {   }
-        return
-      }
-      
-      
-      if (code === 'prepared-face-lost') {
-        lease?.noteFaceReloaded()
-        rearmFirstFrame(deps.startup?.timeouts.vision.totalMs ?? (deps._firstFrameTimeoutMs ?? FIRST_FRAME_TIMEOUT_MS))
-        try { deps.onWarning?.(preparedFaceLostWarning(detail)) } catch {   }
-        return
-      }
-      
-      
-      if (code === 'face-context-lost') {
-        rearmFirstFrame(deps.startup?.timeouts.vision.totalMs ?? (deps._firstFrameTimeoutMs ?? FIRST_FRAME_TIMEOUT_MS))
-        try { deps.onWarning?.(faceContextLostWarning()) } catch {   }
-        return
-      }
-      
-      if (isKodecReloadStall(detail)) return
-      
-      if (isFaceReloadFailure(detail) && failFirstFrame(new CaptureStartError(
-        'the face models stopped working as the capture started and could not be loaded again',
-        { stage: 'first-frame', reason: 'error', faceReloadFailed: true },
-      ))) {
-        codecErrorCounts[code] = (codecErrorCounts[code] ?? 0) + 1
-        return
-      }
-      
-      if (isStallOfEndedVideo(code, opts.source)) return
-      
-      if (opts.source.type === 'video' && code === 'track-ended') { noteSourceEnded(); return }
-      
-      
-      if (code === 'track-ended' && trackKind(detail) === 'video') {
-        codecErrorCounts[code] = (codecErrorCounts[code] ?? 0) + 1
-        cameraDied('track-ended')
-        return
-      }
-      
-      if (code === 'capture-stalled') monitor?.codecStalled((detail as { cause?: unknown }).cause)
-      codecErrorCounts[code] = (codecErrorCounts[code] ?? 0) + 1
-    },
-  }
-
-  
-  
-  let firstFrameRearmed = false
-  let pendingRearmMs: number | null = null
-  let firstFrameFailure: Error | null = null
-  let activeFirstFrame: { rearm: (ms: number) => void; fail: (e: Error) => void } | null = null
-  const rearmFirstFrame = (ms: number) => {
-    if (firstFrameSeen || firstFrameRearmed) return
-    firstFrameRearmed = true
-    if (activeFirstFrame) activeFirstFrame.rearm(ms)
-    else pendingRearmMs = ms
-  }
-  const failFirstFrame = (e: Error): boolean => {
-    if (firstFrameSeen) return false
-    if (activeFirstFrame) activeFirstFrame.fail(e)
-    else if (firstFrameFailure === null) firstFrameFailure = e
-    return true
-  }
 
   
   
   let sourceEnded = false
   let wakeOnEnd: (() => void) | null = null
   const noteSourceEnded = () => { sourceEnded = true; wakeOnEnd?.() }
-  let unwatchVideoEnd: (() => void) | null = null
 
   
   
-  
-  
-  
-  let cutError: Error | null = null
-  let windowClosed = false
-  const throwIfCut = (): void => { if (cutError) throw cutError }
-  const cutCapture = (e: Error): void => {
-    if (cutError || torn || windowClosed || finalHandedOver || cut?.signal.aborted) return
-    cutError = e
-    wakeOnEnd?.()
-  }
-  
-  const cameraDied = (detectedBy: 'track-ended' | 'track-state'): void => {
-    
-    const atStart = opts.source.type === 'webcam' ? WEBCAM_ENDED_AT_START : SOURCE_ENDED_AT_START
-    if (failFirstFrame(new CaptureStartError(atStart, { stage: 'source', reason: 'error' }))) return
-    cutCapture(new CaptureLostError(
-      detectedBy === 'track-ended'
-        ? "the camera's video track ended during the baseline: it cannot be completed. Capture it again."
-        : "the camera's video track was found ended during the baseline: it cannot be completed. Capture it again.",
-      { detectedBy },
-    ))
-  }
-  
-  
-  
-  let disarmPoll: (() => void) | null = null
-  const pollTrack = (): void => {
-    if (opts.source.type === 'video' || torn || windowClosed) return
-    let state: 'live' | 'muted' | 'ended' | null
-    try { state = readVideoTrackState(source, opts.source) } catch { return }
-    
-    if (state === 'ended') cameraDied('track-state')
-  }
   
   
   const qualityCut = (stop: QualityStop | null): void => {
     if (stop === null) return
-    cutCapture(new CaptureQualityError(
+    if (finalHandedOver) return
+    local.cut(new CaptureQualityError(
       `the quality flag "${stop.flag}" stayed raised for ${stop.ms}ms, as asked with stopOn: the baseline was cut. Capture it again.`,
       { flag: stop.flag, ms: stop.ms },
     ))
   }
-  const stopPoll = (): void => {
-    try { disarmPoll?.() } catch {   }
-    disarmPoll = null
-  }
 
   
-  const sourceOpts: SourceOpts = {
-    audio: false, models: deps.models, channels: deps.channels, kodec: deps.kodec,
-    ...(deps._KodecCtor ? { _KodecCtor: deps._KodecCtor } : {}),
-    ...(lease ? { prepared: lease.loan } : {}),
-    ...(deps.keeper ? {
-      keepAtStop: () => deps.keeper!.keepAtStop(lease?.loan ?? null),
-      returnKept: (r: KeptReturn) => deps.keeper!.returnKept(r),
-    } : {}),
-  }
-  let source: FrameSource
+  
+  let local: LocalSource
   try {
-    source = deps.makeSource
-      ? deps.makeSource(cbs, sourceOpts)
-      : new KodecFrameSource(cbs, deps.fps && deps.fps > 0 ? deps.fps : undefined, sourceOpts)
+    local = openLocalSource({
+      source: opts.source, run, startup: deps.startup, lease, keeper: deps.keeper,
+      fps: deps.fps, models: deps.models, channels: deps.channels, kodec: deps.kodec,
+      signal: cut?.signal ?? null, abortStages: BASELINE_STAGES,
+      midCapture: () => batcher != null,
+      
+      
+      lostMessage: (detectedBy) => detectedBy === 'track-ended'
+        ? "the camera's video track ended during the baseline: it cannot be completed. Capture it again."
+        : "the camera's video track was found ended during the baseline: it cannot be completed. Capture it again.",
+      onStarted: opts.onStarted,
+      onWarning: deps.onWarning,
+      onCodecEvent: (name, detail) => { codecFacts.note(name, detail); deps.onCodecEvent?.(name, detail) },
+      onFrame: (f, extras, shape) => {
+        if (!trackRead) {
+          trackRead = true
+          if (device) device.track = readVideoTrackSettings(local.source, opts.source)
+        }
+        clock.push(now(), f.clientTsMs)
+        
+        qualityCut(monitor?.frame(f, extras?.faceLuma ?? null, null) ?? null)
+        if (batcher == null) return
+        
+        
+        
+        
+        if (shape === 'malformed') { framesMalformedDropped++; return }
+        if (shape === 'no-face') {
+          framesSentWithoutFace++
+          
+          
+          if (f.featuresMeta == null) framesSentWithoutFeaturesMeta++
+          const { rppg: _rppg, ...rest } = f
+          batcher.push({ ...rest, landmarks: [], blendshapes: [], headPose: null })
+          return
+        }
+        if (f.headPose == null) framesWithoutPose++
+        
+        
+        
+        
+        if (f.featuresMeta == null) framesSentWithoutFeaturesMeta++
+        batcher.push(f)
+      },
+      
+      onCodecError: (code, detail) => {
+        if (code === 'capture-stalled') monitor?.codecStalled((detail as { cause?: unknown }).cause)
+      },
+      
+      onCut: () => { wakeOnEnd?.() },
+      onVideoEnded: noteSourceEnded,
+      sleep, armTimer,
+      _KodecCtor: deps._KodecCtor, makeSource: deps.makeSource, _firstFrameTimeoutMs: deps._firstFrameTimeoutMs,
+    })
   } catch (e) {
     
     releaseSignal()
@@ -520,7 +393,7 @@ async function runBaseline(
   const emitReport = (endedBy: SessionReport['endedBy']) => {
     if (torn) return
     torn = true
-    const counters = source as unknown as { alignmentMisses?: number; framesBeforeFirstPacket?: number } | null
+    const counters = local.source as unknown as { alignmentMisses?: number; framesBeforeFirstPacket?: number } | null
     const report = buildSessionReport({
       endedBy, clock: clock.stats(),
       
@@ -539,14 +412,14 @@ async function runBaseline(
       stepWindows: null,   
       sttAttached: false, sttDiagnostics: null, flushTimedOut: null, flushMs: null,
       speech: null, stepsTranscription: [],
-      codecErrors: Object.keys(codecErrorCounts).length > 0 ? { ...codecErrorCounts } : null,
+      codecErrors: Object.keys(local.codecErrorCounts).length > 0 ? { ...local.codecErrorCounts } : null,
       transcriptionSetup: codecFacts.transcriptionSetup(),
       captureQuality: codecFacts.captureQuality(),
       modelDownload: codecFacts.modelDownload(),
       speechDiscarded: codecFacts.speechDiscarded(),   
       alignmentMisses: counters?.alignmentMisses ?? null,
       framesBeforeFirstPacket: counters?.framesBeforeFirstPacket ?? null,
-      kodecSessionId: source?.kodecSessionId ?? null,
+      kodecSessionId: local.source?.kodecSessionId ?? null,
       correlationId: `baseline-${opts.userId}`,
       qualityFlags: qualitySummary,
       device,
@@ -555,10 +428,9 @@ async function runBaseline(
     
     
     try {
-      try { unwatchVideoEnd?.(); unwatchVideoEnd = null } catch {   }
-      try { source.stop() } catch {   }
       
-      try { lease?.teardown() } catch {   }
+      
+      local.stop()
     } finally {
       
       
@@ -590,7 +462,7 @@ async function runBaseline(
   
   const fail = (e: unknown): void => {
     releaseSignal()
-    stopPoll()
+    local.stopPoll()
     closeWatch()
     const aborted = e instanceof CaptureAbortedError
     if (run) {
@@ -606,80 +478,8 @@ async function runBaseline(
   unguarded.fail = (e) => { if (!torn) fail(e) }
 
   try {
-    
-    
-    await vision.start(opts.source.type, (limits) => lease
-      ? lease.track(source, source.start(opts.source, limits))
-      : source.start(opts.source, limits), untilAbort,
-      { ownsLoadClock: source.ownsLoadClock === true, signal: cut?.signal ?? undefined })
-    
-    
-    lease?.noSpeech()
-    phase = 'first-frame'
-    if (opts.source.type !== 'video') disarmPoll = armTimer(pollTrack, TRACK_POLL_MS)
-    if (opts.source.type === 'video') {
-      const el = opts.source.el
-      el.addEventListener('ended', noteSourceEnded)
-      unwatchVideoEnd = () => el.removeEventListener('ended', noteSourceEnded)
-    }
-    
-    run?.tracker.running('first-frame')
-    
-    
-    await untilAbort(assertVideoPlaying(opts.source, { sleep }))
-    
-    
-    
-    
-    
-    if (!firstFrameSeen && firstFrameFailure) throw firstFrameFailure
-    if (!firstFrameSeen) {
-      await untilAbort(new Promise<void>((resolve, reject) => {
-        let timer: ReturnType<typeof setTimeout> | undefined
-        
-        let deadline = 0
-        
-        const drop = () => {
-          clearTimeout(timer)
-          firstFrameWaiters = firstFrameWaiters.filter((w) => w !== waiter)
-          cut?.signal.removeEventListener('abort', drop)
-          if (activeFirstFrame === ctl) activeFirstFrame = null
-        }
-        const waiter = () => { drop(); resolve() }
-        cut?.signal.addEventListener('abort', drop, { once: true })
-        
-        
-        
-        const arm = (ms: number, rearmed = false) => {
-          clearTimeout(timer)
-          deadline = Date.now() + ms
-          timer = setTimeout(() => {
-            drop()
-            reject(new CaptureStartError(
-              `no usable frame within ${ms}ms ${rearmed ? 'of the face analysis starting to load again' : 'of starting the source'}: ` +
-              'kodec produced nothing (model failed to load, WASM/GPU path unavailable, no face detected, ' +
-              'or a <video> source that stopped playing)',
-              { stage: 'first-frame', reason: 'timeout', source: opts.source.type === 'webcam' ? 'webcam' : 'media' },
-            ))
-          }, Math.min(ms, 2_147_483_647))
-          ;(timer as unknown as { unref?: () => void }).unref?.()
-        }
-        
-        const ctl = { rearm: (ms: number) => arm(Math.max(deadline - Date.now(), ms), true), fail: (e: Error) => { drop(); reject(e) } }
-        const base = deps._firstFrameTimeoutMs ?? FIRST_FRAME_TIMEOUT_MS
-        
-        arm(pendingRearmMs !== null ? Math.max(base, pendingRearmMs) : base)
-        pendingRearmMs = null
-        activeFirstFrame = ctl
-        firstFrameWaiters.push(waiter)
-      }))
-    }
-    run?.tracker.done('first-frame')
-  } catch (caught) {
-    
-    const e = cutError ?? caught
-    
-    if (e instanceof CaptureAbortedError) lease?.noteAbort()
+    await local.start()
+  } catch (e) {
     
     fail(e)
     
@@ -689,7 +489,7 @@ async function runBaseline(
   }
   run?.tracker.skipped('speech', 'not-requested')
   
-  phase = 'engine-session'
+  local.setPhase('engine-session')
   run?.tracker.running('engine-session')
 
   batcher = new StepBatcher(async (frames, meta) => {
@@ -768,19 +568,19 @@ async function runBaseline(
   try {
     while (elapsed < totalMs) {
       
-      throwIfCut()
+      local.throwIfCut()
       const chunk = Math.min(batchMs, totalMs - elapsed)
       
       const ended = new Promise<void>((r) => { if (sourceEnded) r(); else wakeOnEnd = r })
-      if (!sourceEnded) await untilAbort(Promise.race([ended, sleep(chunk)]))
+      if (!sourceEnded) await local.untilAbort(Promise.race([ended, sleep(chunk)]))
       wakeOnEnd = null
-      throwIfCut()
+      local.throwIfCut()
       
       
       if (sourceEnded) break
       elapsed += chunk
       opts.onProgress?.({ fraction: Math.min(1, elapsed / totalMs), elapsedMs: elapsed, totalMs })
-      throwIfCut()
+      local.throwIfCut()
       
       
       
@@ -805,17 +605,15 @@ async function runBaseline(
     
     
     
-    throwIfCut()
+    local.throwIfCut()
     
-    pollTrack()
-    throwIfCut()
-    windowClosed = true
-    stopPoll()
+    local.closeWindow()
+    local.throwIfCut()
     closeWatch()
-    source.stop()
+    local.source.stop()
   } catch (caught) {
     
-    const e = cutError ?? caught
+    const e = local.cutError ?? caught
     
     
     
@@ -829,11 +627,11 @@ async function runBaseline(
   let outcome: SendOutcome
   try {
     
-    throwIfCut()
+    local.throwIfCut()
     if (cut?.signal.aborted) throw new CaptureAbortedError('engine-session', { midCapture: true })
-    outcome = await untilAbort(batcher.flushFinal())
+    outcome = await local.untilAbort(batcher.flushFinal())
   } catch (caught) {
-    const e = cutError ?? caught
+    const e = local.cutError ?? caught
     
     
     

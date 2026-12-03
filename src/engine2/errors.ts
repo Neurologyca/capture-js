@@ -186,6 +186,16 @@ export class UnknownOptionError extends ProtocolUsageError { readonly code = 'E_
 
 
 export class StreamInUseError extends ProtocolUsageError { readonly code = 'E_STREAM_IN_USE' }
+/**
+ * Thrown by `client.calibrateGaze()` before it opens the camera: its options are malformed, or a capture or a baseline of
+ * this client is running.
+ */
+export class CalibrationRequestError extends ProtocolUsageError { readonly code = 'E_CALIBRATION_REQUEST' }
+/**
+ * Thrown before the camera opens by `client.calibrateGaze()`, `captureProtocol()` and `captureBaseline()` while this
+ * client is calibrating, or while that gaze tracker is being calibrated.
+ */
+export class CalibrationInProgressError extends ProtocolUsageError { readonly code = 'E_CALIBRATION_IN_PROGRESS' }
 
 
 

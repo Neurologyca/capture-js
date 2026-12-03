@@ -63,6 +63,9 @@ export const STARTUP_MESSAGE_KEYS: readonly StartupMessageKey[] = [
 /** Language of the ready-made user messages. */
 export type StartupLocale = 'es' | 'en'
 
+ 
+export type StartupRunKind = StartupStageEvent['kind']
+
 /**
  * One change in a startup stage or in one of kodec's sub-stages (then `parent` names its stage). Absent values are
  * `null`, never `undefined`. `ms` is a number on the seven SDK stages (0 if the stage never started) and kodec's own
@@ -70,8 +73,8 @@ export type StartupLocale = 'es' | 'en'
  */
 export interface StartupStageEvent {
   startupId: string
-  /** Which startup the event belongs to: a capture, a baseline or a preparation (`prepare()`). */
-  kind: 'capture' | 'baseline' | 'prepare'
+  /** Which startup the event belongs to: a capture, a baseline, a gaze calibration or a preparation (`prepare()`). */
+  kind: 'capture' | 'baseline' | 'calibration' | 'prepare'
   stage: StartupStage | StartupSubStage
   parent: StartupStage | null
   status: StartupStageStatus

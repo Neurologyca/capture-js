@@ -7,7 +7,10 @@ import type { PrepareCacheStatus, PrepareOptions, PrepareResult, RecordingPrepar
 import { prepareRecording } from '../startup/recordPrepare'
 import { createPreparer, type Preparer, type SessionKeeper } from './preparer'
 import type { KodecPreparedLike } from './preparedSlot'
-import { BaselineRequestError, UnknownOptionError } from './errors'
+import { BaselineRequestError, CalibrationInProgressError, CalibrationRequestError, UnknownOptionError } from './errors'
+import { assertCalibrateGazeOptions, calibrateGazeCapture, type CalibrateGazeOptions } from './gazeCalibration'
+import { gazeInUse, gazeReserved, releaseGaze, reserveGaze } from '../gaze/gazeBusy'
+import type { CalibrationReport } from '../gaze/gazeTracker'
 import { resolveQualityConfig, type QualityFlagsOption } from '../quality/config'
 import { assertStepDurationsOption, type StepDurationsMode } from './stepTiming'
 import { assertCredentialsOption } from '../credentials'
@@ -256,6 +259,12 @@ export interface ProtocolClientHandle {
    *  baseline belongs to no protocol, can always be redone, and is never interpreted. Pair it with
    *  `getBaselineInfo()`, which says whether it is needed. */
   captureBaseline(opts: BaselineCaptureOpts): Promise<BaselineCaptureResult>
+  /** Calibrates opts.gaze with a capture of its own: the camera is read only to feed the tracker, nothing is sent to
+   *  the Engine and no microphone is opened. Resolves with the CalibrationReport, also when ok is false. Rejects as
+   *  captureBaseline does when the camera fails, with CaptureAbortedError on signal, and, before the camera opens, with
+   *  UnknownOptionError or CalibrationRequestError on a bad option or while a capture of this client runs, and with
+   *  CalibrationInProgressError while this client or that tracker is calibrating. Live mode only. */
+  calibrateGaze(opts: CalibrateGazeOptions): Promise<CalibrationReport>
   
   
   getProtocolState(userProtocolId: string): Promise<ProtocolState>
@@ -560,6 +569,10 @@ export function createProtocolClient(config: ProtocolClientConfig): ProtocolClie
     })
     : null
 
+  
+  
+  let calibrating = false
+
   return {
     correlationPrefix,
     async captureProtocol(opts: CaptureProtocolOpts): Promise<ProtocolSessionHandle> {
@@ -574,6 +587,12 @@ export function createProtocolClient(config: ProtocolClientConfig): ProtocolClie
       
       assertCaptureIdOption(opts.captureId, 'captureProtocol')
       assertDiscardPendingOption(opts.discardPending, 'captureProtocol')
+      
+      
+      if (calibrating) throw new CalibrationInProgressError('captureProtocol: this client is calibrating the gaze. Wait for calibrateGaze() to end.')
+      if (opts.gaze && gazeReserved(opts.gaze)) {
+        throw new CalibrationInProgressError('captureProtocol: this gaze tracker is being calibrated by calibrateGaze(). Wait for it to end.')
+      }
       
       
       
@@ -640,6 +659,7 @@ export function createProtocolClient(config: ProtocolClientConfig): ProtocolClie
       
       
       
+      if (calibrating) throw new CalibrationInProgressError('captureBaseline: this client is calibrating the gaze. Wait for calibrateGaze() to end.')
       if (baselineInFlight.has(opts.userId)) {
         throw new BaselineRequestError(
           `a baseline capture is already running for user ${opts.userId} in this page. Two at once are merged ` +
@@ -673,6 +693,52 @@ export function createProtocolClient(config: ProtocolClientConfig): ProtocolClie
         keeper?.close()
         baselineInFlight.delete(opts.userId)
         preparer?.captureEnded()
+      }
+    },
+
+    async calibrateGaze(opts: CalibrateGazeOptions): Promise<CalibrationReport> {
+      
+      if (mode === 'record') {
+        throw new UnknownOptionError('calibrateGaze works only in a live client: a recording is processed later, with no screen to calibrate against')
+      }
+      assertCalibrateGazeOptions(opts)
+      if (calibrating || gazeInUse(opts.gaze)) {
+        throw new CalibrationInProgressError('calibrateGaze: a calibration is already running on this client or on this gaze tracker. Wait for it to end.')
+      }
+      
+      
+      
+      if (preparer && preparer.capturesInFlight() > 0) {
+        throw new CalibrationRequestError('calibrateGaze: a capture or a baseline of this client is running. Calibrate before it starts or after it ends.')
+      }
+      calibrating = true
+      let began = false
+      let keeper: SessionKeeper | null = null
+      
+      
+      try {
+        reserveGaze(opts.gaze)
+        preparer?.captureBegan(); began = true
+        
+        
+        keeper = preparer?.openKeeper() ?? null
+        const prepared = preparer?.lendForBaseline() ?? null
+        return await calibrateGazeCapture({
+          fps: config.fps ?? config.tenant?.fps,
+          models: config.models, kodec: config.kodec,
+          onWarning: config.onWarning, onCodecEvent: config.onCodecEvent,
+          startup, onStartupStage: config.onStartupStage,
+          makeSource: config._makeSource,
+          ...(config._KodecCtor ? { _KodecCtor: config._KodecCtor } : {}),
+          _now: config._now, _sleep: config._sleep, _firstFrameTimeoutMs: config._firstFrameTimeoutMs,
+          ...(prepared ? { prepared } : {}),
+          ...(keeper ? { keeper } : {}),
+        }, opts)
+      } finally {
+        try { keeper?.close() } catch {   }
+        releaseGaze(opts.gaze)
+        calibrating = false
+        if (began) preparer?.captureEnded()
       }
     },
 

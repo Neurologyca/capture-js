@@ -374,6 +374,10 @@ person does something else, and on a modest phone that counts.
   kept (`origin: 'previous-session'`), instead of loading its own, and its report carries the `prepared` block
   (`schema: 2`). It does not use the prepared speech, which stays alive for the next
   capture. Without the option, a baseline never adopts.
+- **`calibrateGaze`**, with the option, borrows and hands back like `captureBaseline`: it adopts the face `prepare()`
+  loaded, or the one an earlier capture, baseline or calibration kept, instead of loading its own, does not use the
+  speech (it stays kept), and leaves its face kept for the baseline and the capture that follow. It has no report.
+  Without the option, a calibration never adopts and loads its own face each time.
 - **`client.release()` is needed in every client with the option, whether it prepared or not**: what a capture left
   kept keeps the client and its models alive (its `pagehide` listener) until the page goes away. And in the middle of
   a capture or a baseline it **does do something**: the session goes on, but when it stops it keeps nothing, and what it
@@ -552,7 +556,7 @@ canvas and the capture can fall to ~1 frame/s. Keep the tab visible.
 | `stepOrder` | `'strict' \| 'any'` | **absent = `'strict'`** | **Experimental, not recommended yet**: until the Engine deploys its fix, a session whose steps did not run in the plan's order gets no session HCIs, and an interpreted protocol receives a poorer interpretation. `'strict'`: the steps run in the plan's order, exactly as before the option existed, and the packets are the same. `'any'`: the plan's steps open in any order and the capture can finish without the `optional` ones not shown; every packet of a step also carries that step's `PlanStep.pid` as `stepPid` (only when it is uuid-shaped), and `step` is still the plan's `order`. Any other value throws `UnknownOptionError` before anything is touched. **Live only**: in `mode: 'record'` and in `createRecordingClient` it throws `UnknownOptionError` (the record mode will support it later). With `'any'` each step's Final is held until the next step or `stop()`: what that changes, and its limits, in [`INTEGRATION.md` §3.7](INTEGRATION.md#37--experimental) |
 | `discardPending` | `boolean` | absent | Only after a 409 `POSITION_RESERVED` **and after the person confirms**: it repeats the capture closing as **discarded** whoever holds the position: a pending recording or one being sent, which can then no longer be processed; in `mode: 'record'` (which requires `recording.reserve`), also a live capture, which is cut mid-way. Only `true` sends anything; the SDK never sends it on its own. Over an attempt the SDK sees in `processing`, it reaches the Engine with the option only when that attempt is another capture's (a reload with a new `captureId`); with the same `captureId`, or with none, it rejects with `E_SESSION_DIRTY` first. It needs the Engine's position reservation (`INTEGRATION.md` §7.3) |
 | `mediaClock` | `() => number \| null` | absent | Called on **every frame**, at the moment it is built, and what it returns travels as `mediaTimeMs`: the stimulus player's position at that instant, in whole ms. Return `Math.round(video.currentTime * 1000)` of the stimulus `<video>` (not the camera's), or `null` on a step with no stimulus or once it has ended. Read it here and not when sending: a packet is ~6.6 s, and read when sending all its frames would carry the same value. `null`, `NaN`, a negative value or a function that throws leave the field out, and the frame is sent all the same. In `mode: 'record'` it is not read: use `trackStimulus(order, el)` (`INTEGRATION.md` §4.1), and the replay computes `mediaTimeMs` from the manifest |
-| `gaze` | `GazeTracker` | absent | The eyetracker, from `createGazeTracker()`. With it, every kodec frame goes through the eyetracker and, once calibrated, travels with its `gaze` block (the gaze and where the stimulus is, as % of the window); without it the capture is unchanged. The app asks for the calibration and the recalibrations and draws them: §3.2. **Live only**: in `mode: 'record'` it throws `UnknownOptionError` |
+| `gaze` | `GazeTracker` | absent | The eyetracker, from `createGazeTracker()`. With it, every kodec frame goes through the eyetracker and, once calibrated, travels with its `gaze` block (the gaze and where the stimulus is, as % of the window); without it the capture is unchanged. The app asks for the calibration and the recalibrations and draws them: §3.2. It can also arrive already calibrated by `client.calibrateGaze()` (§3.2): its frames carry `gaze` from the first one. While a `calibrateGaze()` of any client is calibrating it, `captureProtocol` throws `CalibrationInProgressError` before opening the camera. **Live only**: in `mode: 'record'` it throws `UnknownOptionError` |
 | `signal` | `AbortSignal` | absent | Cancels the startup. Aborted before `captureProtocol` resolves, it rejects with `CaptureAbortedError` (`E_CAPTURE_ABORTED`; its `stage` says where it was) after releasing what was opened: the camera, the microphone, the pair's slot and, if `/context` had already been called, the Engine session (the SDK waits for that call to end and cancels it). Aborted afterwards, it does nothing: end with the handle's `abort()` or `stop()`. In record mode, the same until `captureProtocol` resolves. In `captureBaseline` it works until the last packet leaves for the Engine. See §7.2 |
 | `transcribe` | `false` | the client's | This capture **without the microphone or transcription**, in a client that transcribes: the «continue without voice» path without building another client. **Only `false` fits**: transcription is configured on the client (`createProtocolClient({ transcribe })`), and any other value (`true`, an object, `null`, a string, `0`) rejects with `UnknownOptionError` (`E_UNKNOWN_OPTION`) before anything is touched. With `false` the microphone is not requested, nothing is transcribed, the startup report says `transcription: 'not-requested'`, and neither the client's `transcribeSteps` warnings nor `transcription.off-on-voice-step` are emitted for this capture; the voice steps reach the Engine without a transcript. What `prepare()` prepared: the face is adopted as usual and the speech is released as soon as the startup adopts the face (`prepared.speech: 'unused'`); it does not count as a failure of the preparation. Once a capture has started with what was prepared, it is gone: its teardown releases the speech, so after a `first-frame` failure («the face is not seen») a retry loads the speech again; `transcribe: false` is still the way not to wait for it (the face loads again, from the browser's cache). **Live only**: in `mode: 'record'` it throws `UnknownOptionError`, and `createRecordingClient` does not know it |
 | `qualityFlags` | `false \| QualityFlagsConfig` | the client's | This capture's quality flags: it overrides the client's key by key, and `thresholds` field by field; `false` turns them off for this capture. A value out of range or an unknown key throws `UnknownOptionError` before anything is touched. **Live only**: in `mode: 'record'` it throws `UnknownOptionError`. See §1.16 |
@@ -604,7 +608,8 @@ const check = await gaze.recalibrate({ onTarget: (t) => drawPoint(t) })   // 5 p
   crops, and `null` without `setStimulus`.
 - **Until calibrated, frames go without `gaze`.** A failing eyetracker does not cut the capture: the
   frame is sent all the same, without the block.
-- `calibrate()` and `recalibrate()` need **the capture running**, because they feed on its frames. They
+- `calibrate()` and `recalibrate()` need **a capture running**, because they feed on its frames: that of
+  `captureProtocol`, or that of `client.calibrateGaze()`, which calibrates before the baseline (below). They
   return a report (`CalibrationReport`, `RecalibrationReport`) and are kept in `gaze.history`.
   `recalibrate({ correct: false })` only measures how far the gaze drifted, without correcting. The
   default points are `DEFAULT_CALIBRATION_POINTS` and `DEFAULT_RECALIBRATION_POINTS`; `points` changes them.
@@ -653,6 +658,30 @@ const r = await gaze.calibrate({
 - The gaze is recomputed **on every screen refresh** with the latest kodec face, as the original eyetracker does:
   its smoothing and timings are tuned for that. In the 8-quadrant test: 96-98 % hits this way,
   85 % recomputing once per face. With the tab hidden the browser does not refresh and only each face counts.
+- **`client.calibrateGaze(opts)`: calibrating before the baseline.** A capture of its own on the live client
+  (`CalibrateGazeOptions`: `gaze`, `source` and `onTarget`; `points`, `managedBySdk` and `onNotice` as in
+  `calibrate()`; and `signal` and `onStarted`, as in `captureBaseline`): it opens the camera without the microphone,
+  feeds the tracker while `gaze.calibrate()` runs, stops reading the camera and resolves with the `CalibrationReport` (also
+  with `ok: false`). `source` is `{ type: 'webcam' }` or `{ type: 'stream', stream }`, whose tracks are never stopped;
+  `{ type: 'video' }` is refused. Nothing reaches the Engine and no startup report is sent. The tracker then goes to
+  `captureProtocol({ gaze })` already calibrated: its frames carry `gaze` from the first one, and when faces come back
+  after more than 1 000 ms without one the smoothing starts again, so the end of the calibration does not weigh on the
+  first step. With `keepPrepared` it borrows and hands back the face as a baseline does (§1.14). One at a time per client
+  and per tracker (`CalibrationInProgressError`, `E_CALIBRATION_IN_PROGRESS`); malformed options, or a capture or a
+  baseline of the client running, `CalibrationRequestError` (`E_CALIBRATION_REQUEST`). Live only: in
+  `mode: 'record'` it throws `UnknownOptionError`, and `createRecordingClient` does not have it. The whole flow, its
+  errors and how long it takes: [`INTEGRATION.md`](INTEGRATION.md) §3.3, «Calibrating the gaze before the baseline».
+- **`gaze.calibratedWindow`**: the window (`{ width, height }`, `innerWidth` x `innerHeight`) when the calibration
+  began, if it ended `ok: true` (even if the size changed in between); `null` otherwise, without a calibration, and
+  from the moment a new one starts (`gaze.history.calibration` too). `recalibrate()` does not change it.
+- **`gaze.window-changed`** (`onWarning`): with a calibrated tracker, the capture compares the window size
+  (`innerWidth` x `innerHeight`) with the one it was calibrated in, once it has been still for 500 ms; more than 4 px
+  apart on either side, one warning per episode, naming both sizes. The gaze is still sent. On a phone, the address bar
+  appearing or hiding changes `innerHeight` by more than 4 px and triggers it. It is silent while the tracker is not
+  calibrated and while it is in `calibrate()` or `recalibrate()`. Enter fullscreen before calibrating and keep it; the
+  browser's zoom triggers it too. After the warning, a full `calibrate()`: whether `recalibrate()` is enough is not
+  measured. It does not see a window moved to another monitor of the same size, pinch zoom, a scrolled iframe, or
+  another camera or resolution.
 - **Live only.** `gaze` in `mode: 'record'` or in `createRecordingClient` throws `UnknownOptionError`:
   a recording is processed later, without the screen it was calibrated on.
 - ⚠️ **With the previous model (one laptop, one person):** an error of 7-9
@@ -774,6 +803,7 @@ they are badly needed.
 | `StepDurationError` | The `E_STEP_DURATION` error of `stepDurations: 'enforce'` (§1.13). A `ProtocolUsageError`, like the other usage errors. Also in `@neurologyca/capture/record` |
 | `StepTiming`, `StepDurationsMode` | The types of `session.stepTiming()` and of the `stepDurations` option (§1.13). Also in `@neurologyca/capture/record` |
 | `createGazeTracker(opts?)`, `DEFAULT_CALIBRATION_POINTS`, `DEFAULT_RECALIBRATION_POINTS` | The eyetracker passed as `captureProtocol({ gaze })`, and its default grids: 25 points to calibrate and 5 to recalibrate (§3.2) |
+| `CalibrateGazeOptions`, `CalibrationRequestError`, `CalibrationInProgressError` | The options of `client.calibrateGaze()` and what it throws before opening the camera: `E_CALIBRATION_REQUEST` (malformed options, or a capture or a baseline of the client running) and `E_CALIBRATION_IN_PROGRESS` (a calibration already running on that client or on that tracker). Both are `ProtocolUsageError` (§3.2; [`INTEGRATION.md`](INTEGRATION.md) §7.2) |
 | `consumeSse(stream, onEvent)` | A pure SSE reader: it consumes a `ReadableStream` and calls `onEvent(event, data)` for each frame, with the JSON already parsed. No `fetch` and no DOM. It has a 4 MB buffer cap, so that a stream that never closes a frame does not eat the tab's memory |
 | `PlanStep.pid` | **Experimental** (it is only sent with `stepOrder: 'any'`, [`INTEGRATION.md` §3.7](INTEGRATION.md#37--experimental)). The step's public id in the Engine's script, in every plan (`plan.steps[].pid`); `null` when the Engine does not send it. With `stepOrder: 'any'` it travels as `stepPid` in the step's packets (§3); with `'strict'` nothing sends it |
 
@@ -819,7 +849,7 @@ own copy of the classes.
 
 ### 7.2 · The startup: `startup`, `onStartupStage`, `signal` and its report
 
-Every `captureProtocol()` —live and in record mode— and every `captureBaseline()` have a **startup**: what happens from the moment the call is accepted until it resolves or rejects. A misplaced option is refused before the startup, with no stages and no report. A refusal from the Engine reads (`E_SESSION_DIRTY`, the cadence, a busy position, a `captureId` in use) does not count as a startup either: `engine-setup` ends `failed` with `reason: 'refused'` and there is no report. Two client options govern it, `startup` (`StartupOptions`) and `onStartupStage`, on `createProtocolClient` and on `createRecordingClient` (they cannot be passed to `captureProtocol()`), plus one of each capture, `signal` (§3). An unknown key, nested ones included, throws `E_UNKNOWN_OPTION` when the client is built. How they are used together, with an example that runs: [`INTEGRATION.md` §3.6](INTEGRATION.md#36--preparation-screen-and-slow-startup).
+Every `captureProtocol()` —live and in record mode— and every `captureBaseline()` and `client.calibrateGaze()` have a **startup**: what happens from the moment the call is accepted until it resolves or rejects. A misplaced option is refused before the startup, with no stages and no report. A refusal from the Engine reads (`E_SESSION_DIRTY`, the cadence, a busy position, a `captureId` in use) does not count as a startup either: `engine-setup` ends `failed` with `reason: 'refused'` and there is no report. Two client options govern it, `startup` (`StartupOptions`) and `onStartupStage`, on `createProtocolClient` and on `createRecordingClient` (they cannot be passed to `captureProtocol()`), plus one of each capture, `signal` (§3). An unknown key, nested ones included, throws `E_UNKNOWN_OPTION` when the client is built. How they are used together, with an example that runs: [`INTEGRATION.md` §3.6](INTEGRATION.md#36--preparation-screen-and-slow-startup).
 
 #### `startup`
 
@@ -848,7 +878,7 @@ It is called on every change of a stage, with a `StartupStageEvent`. What is not
 | Field | What it is |
 |---|---|
 | `startupId` | Random per startup; the same one its report carries |
-| `kind` | Which startup the event belongs to: `'capture'`, `'baseline'` or `'prepare'` (a preparation). With a preparation running, events of two `startupId` can arrive interleaved |
+| `kind` | Which startup the event belongs to: `'capture'`, `'baseline'`, `'prepare'` (a preparation) or `'calibration'` (`client.calibrateGaze()`). With a preparation running, events of two `startupId` can arrive interleaved |
 | `stage` / `parent` | The stage (table below) or a sub-stage of kodec's load (`STARTUP_SUB_STAGES`: `vision-runtime`, `face-asset` and `vision-create` under `face-model`; `stt-library`, `stt-weights`, `stt-runtime`, `stt-session` and `vad` under `speech`). `parent` is a sub-stage's stage and `null` on the seven stages. A sub-stage carries `pending` (`'provisional-video-veto'` or `'another-load'`) while it waits, its `ms` may be `null` and it has no phrase (`messageKey` `null`). A sub-stage says kodec's latest word (it can go from `failed` back to `running` when kodec retries); when its stage ends, the ones still open are closed with their stage's status and reason, and whatever kodec says afterwards no longer counts |
 | `status` / `reason` / `blocker` | Its status; `reason` only with `failed`, `blocker` only with `skipped` |
 | `ms` | How long the stage has run or ran (0 if it never started); on `face-model`, from the moment the camera is granted. On a sub-stage, kodec's, or `null` when kodec does not know it |
@@ -858,7 +888,7 @@ It is called on every change of a stage, with a `StartupStageEvent`. What is not
 
 #### The stages
 
-`STARTUP_STAGES` lists them in order. A recording only goes through `engine-setup`, `device`, `camera` and `engine-session`.
+`STARTUP_STAGES` lists them in order. A recording only goes through `engine-setup`, `device`, `camera` and `engine-session`. A calibration goes through `engine-setup`, `device`, `camera`, `face-model`, `first-frame` and `speech` (always `skipped`, with `'not-requested'`), never `engine-session`: no `startup.ready` arrives, and its startup is over at the first `onTarget` or `onNotice`.
 
 | Stage | Starts | Ends `done` | Ends `failed` or `skipped` |
 |---|---|---|---|
@@ -867,7 +897,7 @@ It is called on every change of a stage, with a `StartupStageEvent`. What is not
 | `camera` | `getUserMedia` | Track granted | A camera error (`error`) or an abort; with a `stream` or `video` source, `skipped` with `blocker: 'not-requested'` |
 | `face-model` | Camera granted | Visual model ready | `vision.totalMs` (`timeout`), a load error (`error`), kodec refusing to start with the source before loading anything (`unsupported`) or an abort |
 | `first-frame` | After `face-model` | First frame | 15 s with no frame (`timeout`), a `<video>` that does not start (`unsupported`) or an abort |
-| `speech` | When the speech startup begins | Speech ready | `speech.totalMs` (`timeout`), an error (`error`) or an abort; `skipped` with kodec's `blocker` if the gate says no, or with `'not-requested'` without transcription (always in `captureBaseline`). In a preparation, also `'not-prepared'` (speech was not fetched ahead on this device or level; the capture downloads it when it starts) and `'gate-timeout'` (the speech gate did not answer within `gateMs`, counted from the call); neither carries a message |
+| `speech` | When the speech startup begins | Speech ready | `speech.totalMs` (`timeout`), an error (`error`) or an abort; `skipped` with kodec's `blocker` if the gate says no, or with `'not-requested'` without transcription (always in `captureBaseline` and in a calibration). In a preparation, also `'not-prepared'` (speech was not fetched ahead on this device or level; the capture downloads it when it starts) and `'gate-timeout'` (the speech gate did not answer within `gateMs`, counted from the call); neither carries a message |
 | `engine-session` | After `speech` | The call resolves | `/context` or `/query` fail (`error`) or an abort. In `captureBaseline` it covers the whole capture, up to the Engine's answer; in record mode, also opening a `stream` or `video` source |
 
 **Statuses** (`StartupStageStatus`): `pending`, `running`, `stalled` (not final: a sub-stage goes back to `running` with the next byte, and its stage when none is stalled any more), `done`, `failed` and `skipped`. **Reasons for `failed`** (`StartupFailReason`): `timeout`, `network`, `aborted`, `refused`, `unsupported`, `integrity` and `error`; a sub-stage carries kodec's (`timeout`, `aborted`, `network`, `integrity` or `error`), also when `CaptureStartError.reason` says `'error'`. A stall ends nothing, so it is not a reason. A sub-stage already complete (`bytes` equal to `total`) that kodec marks `stalled` while another one is still downloading stays so in its record, but it neither stalls its stage nor warns.
@@ -943,7 +973,7 @@ The report sums it up in `capture`: `'unsupported'` if a check the capture depen
 
 #### The report: `SessionReport.startup`
 
-Every startup produces a `StartupReport`: plain JSON, the same one that is sent to `report.url` and the one that arrives in `SessionReport.startup` (live and in `captureBaseline`). It is frozen when the call resolves or rejects and does not change after: a `stop()` hours later does not touch it. `SessionReport.startup` is `null` only in a replay (`replayRecording`). A recording emits no `SessionReport`: its report only reaches you through `report.url`.
+A calibration (`client.calibrateGaze()`) freezes no report: nothing goes to `report.url`, it has no `SessionReport`, and `StartupReport.kind` never says `'calibration'`. Every other startup produces a `StartupReport`: plain JSON, the same one that is sent to `report.url` and the one that arrives in `SessionReport.startup` (live and in `captureBaseline`). It is frozen when the call resolves or rejects and does not change after: a `stop()` hours later does not touch it. `SessionReport.startup` is `null` only in a replay (`replayRecording`). A recording emits no `SessionReport`: its report only reaches you through `report.url`.
 
 | Field | What it is |
 |---|---|

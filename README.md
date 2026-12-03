@@ -40,7 +40,7 @@ Three modes, and the integration guide tells them from end to end:
   hosting guide to run it on your own servers; then the three routes go on an internal listener.
 
 ⚠️ **Consent is yours, and it comes before the call.** The SDK opens the camera —and the microphone if there is
-transcription (when recording, always)— when your code calls `captureProtocol` (or `captureBaseline`). Collect
+transcription (when recording, always)— when your code calls `captureProtocol` (or `captureBaseline`, or `calibrateGaze`, which opens only the camera). Collect
 consent **before**, and make that call only from a gesture of the person, after they have accepted
 (the privacy guide, §8).
 

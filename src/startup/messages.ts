@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: LicenseRef-Neurologyca-SDK-1.0 */
 import type {
-  StartupFailReason, StartupLocale, StartupMessageKey, StartupStage, StartupStageStatus,
+  StartupFailReason, StartupLocale, StartupMessageKey, StartupRunKind, StartupStage, StartupStageStatus,
 } from './types'
 
 
@@ -126,7 +126,7 @@ export function messageKeyFor(
   source: 'cache' | 'network' | 'unknown' = 'unknown',
   
   
-  kind: 'capture' | 'baseline' | 'prepare' = 'capture',
+  kind: StartupRunKind = 'capture',
   
   
   sourceKind: 'webcam' | 'media' = 'webcam',

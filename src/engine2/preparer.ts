@@ -98,6 +98,8 @@ export interface Preparer {
   captureBegan(): void
   captureEnded(): void
   
+  capturesInFlight(): number
+  
   
   openKeeper(): SessionKeeper | null
 }
@@ -666,7 +668,7 @@ export function createPreparer(deps: PreparerDeps): Preparer {
       }
 
       if (aborted) {
-        deliver(how.pagehide ? run.abandon() : run.finish('rejected') as StartupReport)
+        deliver(how.pagehide ? run.abandon() as StartupReport : run.finish('rejected') as StartupReport)
         return
       }
       
@@ -769,7 +771,7 @@ export function createPreparer(deps: PreparerDeps): Preparer {
       get delivered() { return delivered },
       pageHide: () => {
         if (!settled) { settleNow(true, { pagehide: true }); return }
-        if (!delivered && deliverNow) deliverNow(run.abandon())
+        if (!delivered && deliverNow) deliverNow(run.abandon() as StartupReport)
       },
       holdsHandle: () => hold !== null,
       get result() { return deliveredResult },
@@ -1033,6 +1035,7 @@ export function createPreparer(deps: PreparerDeps): Preparer {
       for (const f of [...memoryFlights]) if (!f.settled && !f.holdsHandle()) f.cutByCapture()
     },
     captureEnded() { if (capturesInFlight > 0) capturesInFlight -= 1 },
+    capturesInFlight: () => capturesInFlight,
     openKeeper,
     
     
