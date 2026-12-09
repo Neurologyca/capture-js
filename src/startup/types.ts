@@ -47,7 +47,7 @@ export type StartupMessageKey =
   | 'startup.preparing' | 'face-model.running' | 'face-model.cached'
   | 'speech.running' | 'speech.stalled' | 'speech.timeout' | 'speech.unavailable'
   | 'face-model.stalled' | 'face-model.timeout' | 'face-model.error' | 'face-model.integrity' | 'first-frame.timeout' | 'first-frame.timeout-media'
-  | 'first-frame.face-reload-failed'
+  | 'first-frame.face-reload-failed' | 'first-frame.no-frames'
   | 'camera.timeout' | 'capture.aborted' | 'startup.ready'
   | 'prepare.speech-timeout' | 'prepare.speech-error' | 'prepare.aborted' | 'prepare.record-unsupported'
 
@@ -55,7 +55,7 @@ export const STARTUP_MESSAGE_KEYS: readonly StartupMessageKey[] = [
   'startup.preparing', 'face-model.running', 'face-model.cached',
   'speech.running', 'speech.stalled', 'speech.timeout', 'speech.unavailable',
   'face-model.stalled', 'face-model.timeout', 'face-model.error', 'face-model.integrity', 'first-frame.timeout', 'first-frame.timeout-media',
-  'first-frame.face-reload-failed',
+  'first-frame.face-reload-failed', 'first-frame.no-frames',
   'camera.timeout', 'capture.aborted', 'startup.ready',
   'prepare.speech-timeout', 'prepare.speech-error', 'prepare.aborted', 'prepare.record-unsupported',
 ]
@@ -73,8 +73,11 @@ export type StartupRunKind = StartupStageEvent['kind']
  */
 export interface StartupStageEvent {
   startupId: string
-  /** Which startup the event belongs to: a capture, a baseline, a gaze calibration or a preparation (`prepare()`). */
-  kind: 'capture' | 'baseline' | 'calibration' | 'prepare'
+  /**
+   * Which startup the event belongs to: a capture, a baseline, a gaze calibration, a preparation (`prepare()`) or a
+   * quality watch (`watchQuality()`).
+   */
+  kind: 'capture' | 'baseline' | 'calibration' | 'prepare' | 'quality-watch'
   stage: StartupStage | StartupSubStage
   parent: StartupStage | null
   status: StartupStageStatus

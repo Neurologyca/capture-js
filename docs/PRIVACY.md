@@ -375,7 +375,7 @@ Three clarifications that change what you can declare:
 ## 8 · Consent
 
 **Kodec cannot verify consent, and neither can this SDK. You set the moment.** The SDK opens the camera (and the
-microphone when it applies, below) only when your code calls `captureProtocol`, `captureBaseline` or `calibrateGaze`. What you
+microphone when it applies, below) only when your code calls `captureProtocol`, `captureBaseline`, `calibrateGaze` or `watchQuality`. What you
 have to do: collect consent **before** that call, make it only from a gesture of the person (a click on your button, after
 they have accepted) and never make it without consent. That gesture is the point by which your consent collection
 has to be already done, not after.
@@ -386,6 +386,8 @@ has to be already done, not after.
 - **The baseline (`captureBaseline`)**, never: camera only.
 - **The gaze calibration (`calibrateGaze`)**, never: camera only, and nothing of it is transmitted — the frames only
   feed the gaze tracker on the device.
+- **The quality watch (`watchQuality`)**, never: camera only, and nothing of it is transmitted — the frames only
+  feed the quality flags on the device.
 
 Requesting the microphone changes the permissions dialog the person sees, and it changes the category of data you
 process.
@@ -705,7 +707,7 @@ Neurologyca's service.** Until the data processing agreement (DPA) is signed, us
 | **Third parties on the device** | By default, jsDelivr, Google Storage and Hugging Face (~145 MB with transcription): IP revealed. Entirely self-hostable (`kodec.*`, `transcribe.selfHost` and, if you turned on Silero, `transcribe.sileroVad.url`). `prepare()` brings those requests forward to before starting, with no microphone permission (§5) |
 | **Writing on the device** | `kodec.stt.v4` (localStorage, no expiry), `kodec.stt.tab` (sessionStorage), weights in Cache Storage (§7); in record mode, the video, the audio and the manifest in IndexedDB until uploaded or released; what is not expires at 72 h but is only deleted when that page records, releases or lists pending ones again (and never while it is uploading), and if it does not come back, until the site's data is cleared (§2, §7) |
 | **Identifiers in logs** | `userProtocolId` in the paths, `externalId` in the baseline's, `captureId` in the cancel's query; token in a header, never in a URL (§6) |
-| **Consent** | You collect it, before calling `captureProtocol`, `captureBaseline` or `calibrateGaze`, which is when the SDK opens the camera (and the microphone: live with transcription, in record mode always; never in the baseline or the calibration). The SDK does not verify it (§8) |
+| **Consent** | You collect it, before calling `captureProtocol`, `captureBaseline`, `calibrateGaze` or `watchQuality`, which is when the SDK opens the camera (and the microphone: live with transcription, in record mode always; never in the baseline, the calibration or the quality watch). The SDK does not verify it (§8) |
 | **Erasure** | `deleteUser`: today, with a 200 answer, the Engine says it has already deleted what `counts` counts, with no way to undo it from the packages; with 204, the deletion is scheduled (§10). In record mode, the video in your receiver is deleted with `receiver.remove` (a 7-day tombstone, metadata only); what is not committed, with `sweep()` at 72 h (§10) |
 | **Bearer credentials** | The video's signed URL: 24 h by default, never more than 7 days; do not log it (§10) |
 | **The integrator's telemetry** | `SessionReport`: counters, no text and no landmarks; the device as coarse classes, with no identifiers or versions, never sent to the Engine (§9) |

@@ -67,11 +67,17 @@ export interface LocalSourceOpts {
   _KodecCtor?: (endpoint: string, opts: Record<string, unknown>) => unknown
   makeSource?: (cb: FrameSourceCallbacks, opts?: SourceOpts) => FrameSource
   _firstFrameTimeoutMs?: number
+  
+  
+  
+  firstFrame?: 'face' | 'any'
 }
 
 export interface LocalSource {
   readonly source: FrameSource
   readonly codecErrorCounts: Record<string, number>
+  
+  readonly framesDropped: number
   readonly cutError: Error | null
   untilAbort<T>(p: Promise<T>): Promise<T>
   stageNow(): StartupStage
@@ -99,6 +105,8 @@ export function openLocalSource(o: LocalSourceOpts): LocalSource {
   const vision = visionStart(run, o.startup?.timeouts.vision ?? null)
 
   const codecErrorCounts: Record<string, number> = {}
+  const anyFrame = o.firstFrame === 'any'
+  let framesDropped = 0
   let firstFrameSeen = false
   let firstFrameWaiters: (() => void)[] = []
   let stopped = false
@@ -107,7 +115,7 @@ export function openLocalSource(o: LocalSourceOpts): LocalSource {
     onCameraReady: vision.onCameraReady,
     onFrame: (f: BackendFrame, extras?: FrameExtras) => {
       const shape = classifyFrameShape(f)
-      if (shape === 'face' && f.headPose != null && !firstFrameSeen) {
+      if ((anyFrame || (shape === 'face' && f.headPose != null)) && !firstFrameSeen) {
         firstFrameSeen = true
         for (const w of firstFrameWaiters) w()
         firstFrameWaiters = []
@@ -118,6 +126,11 @@ export function openLocalSource(o: LocalSourceOpts): LocalSource {
     onCodecEvent: (name, detail) => {
       
       if (name === 'load-stage' && run) { try { run.tracker.loadStage(detail) } catch {   } }
+      
+      if (name === 'frame-dropped') {
+        const total = (detail as { total?: unknown } | null)?.total
+        if (typeof total === 'number' && Number.isFinite(total)) framesDropped = total
+      }
       o.onCodecEvent?.(name, detail)
     },
     onCodecError: (detail) => {
@@ -295,12 +308,25 @@ export function openLocalSource(o: LocalSourceOpts): LocalSource {
             deadline = Date.now() + ms
             timer = setTimeout(() => {
               drop()
-              reject(new CaptureStartError(
-                `no usable frame within ${ms}ms ${rearmed ? 'of the face analysis starting to load again' : 'of starting the source'}: ` +
-                'kodec produced nothing (model failed to load, WASM/GPU path unavailable, no face detected, ' +
-                'or a <video> source that stopped playing)',
-                { stage: 'first-frame', reason: 'timeout', source: o.source.type === 'webcam' ? 'webcam' : 'media' },
-              ))
+              const since = rearmed ? 'of the face analysis starting to load again' : 'of starting the source'
+              const source = o.source.type === 'webcam' ? 'webcam' : 'media'
+              
+              
+              
+              
+              reject(anyFrame
+                ? new CaptureStartError(
+                  `kodec delivered no frame within ${ms}ms ${since} ` +
+                  '(the camera delivered no new frames, or the face model rejected every frame)' +
+                  (framesDropped > 0 ? `; ${framesDropped} frames dropped by the face model` : ''),
+                  { stage: 'first-frame', reason: 'timeout', source, anyFrame: true },
+                )
+                : new CaptureStartError(
+                  `no usable frame within ${ms}ms ${since}: ` +
+                  'kodec produced nothing (model failed to load, WASM/GPU path unavailable, no face detected, ' +
+                  'or a <video> source that stopped playing)',
+                  { stage: 'first-frame', reason: 'timeout', source },
+                ))
             }, Math.min(ms, 2_147_483_647))
             ;(timer as unknown as { unref?: () => void }).unref?.()
           }
@@ -328,6 +354,7 @@ export function openLocalSource(o: LocalSourceOpts): LocalSource {
   return {
     source,
     codecErrorCounts,
+    get framesDropped() { return framesDropped },
     get cutError() { return cutError },
     untilAbort,
     stageNow,

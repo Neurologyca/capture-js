@@ -102,6 +102,9 @@ export class CaptureStartError extends ProtocolUsageError {
     
     
     faceReloadFailed?: boolean
+    
+    
+    anyFrame?: boolean
   }) {
     super(message, 'cause' in detail ? { cause: detail.cause } : undefined)
     this.stage = detail.stage
@@ -109,6 +112,7 @@ export class CaptureStartError extends ProtocolUsageError {
     this.subStage = detail.subStage ?? null
     this.messageKey =
       detail.stage === 'face-model' ? (detail.reason === 'timeout' ? 'face-model.timeout' : detail.reason === 'error' ? 'face-model.error' : detail.reason === 'integrity' ? 'face-model.integrity' : null)
+      : detail.stage === 'first-frame' && detail.reason === 'timeout' && detail.anyFrame === true ? 'first-frame.no-frames'
       : detail.stage === 'first-frame' && detail.reason === 'timeout'
         ? (detail.source === 'media' ? 'first-frame.timeout-media' : 'first-frame.timeout')
       : detail.stage === 'first-frame' && detail.reason === 'error' && detail.faceReloadFailed === true ? 'first-frame.face-reload-failed'
@@ -127,13 +131,13 @@ export class CaptureAbortedError extends ProtocolUsageError {
   }
 }
 /**
- * The camera was lost while the capture was running: its video track ended, or its state says the picture stopped.
+ * The camera was lost while the capture was running, or (in a quality watch) the face analysis stopped working.
  * `detectedBy` says which. Not an abort of yours: the capture ends and `classifyMediaError` gives `'camera-lost'`.
  */
 export class CaptureLostError extends ProtocolUsageError {
   readonly code = 'E_CAPTURE_LOST'
-  readonly detectedBy: 'track-ended' | 'track-state'
-  constructor(message: string, detail: { detectedBy: 'track-ended' | 'track-state' }) {
+  readonly detectedBy: 'track-ended' | 'track-state' | 'codec-failed'
+  constructor(message: string, detail: { detectedBy: 'track-ended' | 'track-state' | 'codec-failed' }) {
     super(message)
     this.detectedBy = detail.detectedBy
   }
@@ -196,6 +200,16 @@ export class CalibrationRequestError extends ProtocolUsageError { readonly code 
  * client is calibrating, or while that gaze tracker is being calibrated.
  */
 export class CalibrationInProgressError extends ProtocolUsageError { readonly code = 'E_CALIBRATION_IN_PROGRESS' }
+/**
+ * Thrown by `client.watchQuality()` before it opens the camera: its options are malformed, or a capture or a baseline of
+ * this client is running.
+ */
+export class QualityWatchRequestError extends ProtocolUsageError { readonly code = 'E_QUALITY_WATCH_REQUEST' }
+/**
+ * Thrown before the camera opens by `client.watchQuality()`, `captureProtocol()`, `captureBaseline()` and
+ * `calibrateGaze()` while this client is watching quality, and by `client.watchQuality()` while another watch runs.
+ */
+export class QualityWatchInProgressError extends ProtocolUsageError { readonly code = 'E_QUALITY_WATCH_IN_PROGRESS' }
 
 
 

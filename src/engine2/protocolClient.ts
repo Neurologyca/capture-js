@@ -7,8 +7,9 @@ import type { PrepareCacheStatus, PrepareOptions, PrepareResult, RecordingPrepar
 import { prepareRecording } from '../startup/recordPrepare'
 import { createPreparer, type Preparer, type SessionKeeper } from './preparer'
 import type { KodecPreparedLike } from './preparedSlot'
-import { BaselineRequestError, CalibrationInProgressError, CalibrationRequestError, UnknownOptionError } from './errors'
+import { BaselineRequestError, CalibrationInProgressError, CalibrationRequestError, QualityWatchInProgressError, QualityWatchRequestError, UnknownOptionError } from './errors'
 import { assertCalibrateGazeOptions, calibrateGazeCapture, type CalibrateGazeOptions } from './gazeCalibration'
+import { assertWatchQualityOptions, resolveWatchQualityConfig, watchQualityCapture, type QualityWatch, type WatchQualityOptions } from './qualityWatch'
 import { gazeInUse, gazeReserved, releaseGaze, reserveGaze } from '../gaze/gazeBusy'
 import type { CalibrationReport } from '../gaze/gazeTracker'
 import { resolveQualityConfig, type QualityFlagsOption } from '../quality/config'
@@ -265,14 +266,18 @@ export interface ProtocolClientHandle {
    *  UnknownOptionError or CalibrationRequestError on a bad option or while a capture of this client runs, and with
    *  CalibrationInProgressError while this client or that tracker is calibrating. Live mode only. */
   calibrateGaze(opts: CalibrateGazeOptions): Promise<CalibrationReport>
+  /** Reads the camera and reports the quality flags (and the values of each frame) with nothing sent to the Engine, until
+   *  stop(), its signal or a lost camera. Live mode only. Refuses while a capture, a baseline, a calibration or another
+   *  watch of this client runs. */
+  watchQuality(opts: WatchQualityOptions): Promise<QualityWatch>
   
   
   getProtocolState(userProtocolId: string): Promise<ProtocolState>
   /** Loads the face model (and the speech model with `models: { speech: true }`) before `captureProtocol()`, so the
    *  next live capture of this client adopts it instead of downloading at Start; `level: 'cache'` only warms the
    *  browser's cache and keeps nothing in memory. Never contacts the Engine. Resolves with how it went; rejects with
-   *  `UnknownOptionError` on a bad option, with `PrepareError` `'capture-in-progress'` while a capture or a baseline of
-   *  this client is in progress (until its session ends), and with `PrepareError` `'failed'` / `'aborted'` only under `throwOnFailure`. Called again with
+   *  `UnknownOptionError` on a bad option, with `PrepareError` `'capture-in-progress'` while a capture, a baseline, a
+   *  gaze calibration or a quality watch of this client is in progress (until it ends), and with `PrepareError` `'failed'` / `'aborted'` only under `throwOnFailure`. Called again with
    *  identical options while the previous one runs (or is ready and unused), it returns the same promise; any
    *  difference replaces it. With `mode: 'record'` it is the recording's preparation (`RecordingPrepareOptions`): a
    *  device diagnosis that loads nothing, accepted while a recording runs. */
@@ -572,6 +577,8 @@ export function createProtocolClient(config: ProtocolClientConfig): ProtocolClie
   
   
   let calibrating = false
+  
+  let watching = false
 
   return {
     correlationPrefix,
@@ -587,6 +594,8 @@ export function createProtocolClient(config: ProtocolClientConfig): ProtocolClie
       
       assertCaptureIdOption(opts.captureId, 'captureProtocol')
       assertDiscardPendingOption(opts.discardPending, 'captureProtocol')
+      
+      if (watching) throw new QualityWatchInProgressError('captureProtocol: this client is watching the capture quality. Stop the watch first.')
       
       
       if (calibrating) throw new CalibrationInProgressError('captureProtocol: this client is calibrating the gaze. Wait for calibrateGaze() to end.')
@@ -659,6 +668,7 @@ export function createProtocolClient(config: ProtocolClientConfig): ProtocolClie
       
       
       
+      if (watching) throw new QualityWatchInProgressError('captureBaseline: this client is watching the capture quality. Stop the watch first.')
       if (calibrating) throw new CalibrationInProgressError('captureBaseline: this client is calibrating the gaze. Wait for calibrateGaze() to end.')
       if (baselineInFlight.has(opts.userId)) {
         throw new BaselineRequestError(
@@ -702,6 +712,8 @@ export function createProtocolClient(config: ProtocolClientConfig): ProtocolClie
         throw new UnknownOptionError('calibrateGaze works only in a live client: a recording is processed later, with no screen to calibrate against')
       }
       assertCalibrateGazeOptions(opts)
+      
+      if (watching) throw new QualityWatchInProgressError('calibrateGaze: this client is watching the capture quality. Stop the watch first.')
       if (calibrating || gazeInUse(opts.gaze)) {
         throw new CalibrationInProgressError('calibrateGaze: a calibration is already running on this client or on this gaze tracker. Wait for it to end.')
       }
@@ -739,6 +751,58 @@ export function createProtocolClient(config: ProtocolClientConfig): ProtocolClie
         releaseGaze(opts.gaze)
         calibrating = false
         if (began) preparer?.captureEnded()
+      }
+    },
+
+    async watchQuality(opts: WatchQualityOptions): Promise<QualityWatch> {
+      
+      if (mode === 'record') {
+        throw new UnknownOptionError('watchQuality works only in a live client: a recording is watched when it is processed, not on this device now')
+      }
+      assertWatchQualityOptions(opts)
+      if (watching) {
+        throw new QualityWatchInProgressError('watchQuality: this client is already watching the capture quality. Stop that watch, or wait for it to end, first.')
+      }
+      if (calibrating) throw new CalibrationInProgressError('watchQuality: this client is calibrating the gaze. Wait for calibrateGaze() to end.')
+      
+      if (preparer && preparer.capturesInFlight() > 0) {
+        throw new QualityWatchRequestError('watchQuality: a capture or a baseline of this client is running. Watch the quality before it starts or after it ends.')
+      }
+      
+      const quality = resolveWatchQualityConfig(config.qualityFlags, opts.qualityFlags)
+      watching = true
+      let began = false
+      let keeper: SessionKeeper | null = null
+      let released = false
+      
+      
+      const release = (): void => {
+        if (released) return
+        released = true
+        try { keeper?.close() } catch {   }
+        watching = false
+        if (began) preparer?.captureEnded()
+      }
+      try {
+        preparer?.captureBegan(); began = true
+        
+        keeper = preparer?.openKeeper() ?? null
+        const prepared = preparer?.lendForBaseline() ?? null
+        return await watchQualityCapture({
+          quality, onEnded: release,
+          fps: config.fps ?? config.tenant?.fps,
+          models: config.models, kodec: config.kodec,
+          onWarning: config.onWarning, onCodecEvent: config.onCodecEvent,
+          startup, onStartupStage: config.onStartupStage,
+          makeSource: config._makeSource,
+          ...(config._KodecCtor ? { _KodecCtor: config._KodecCtor } : {}),
+          _now: config._now, _sleep: config._sleep, _firstFrameTimeoutMs: config._firstFrameTimeoutMs,
+          ...(prepared ? { prepared } : {}),
+          ...(keeper ? { keeper } : {}),
+        }, opts)
+      } catch (e) {
+        release()
+        throw e
       }
     },
 

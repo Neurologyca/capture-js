@@ -46,7 +46,7 @@ In all three:
 | Matter | You | SDK / `capture-server` |
 |---|---|---|
 | How everything looks (screens, interface texts, language) | ✔ | — |
-| Collecting consent **before** `captureProtocol`/`captureBaseline`/`calibrateGaze`, and calling them only from a gesture of the person | ✔ ([`PRIVACY.md` §8](PRIVACY.md#8--consent)) | — (it opens the camera in that call, and the microphone when it applies; `calibrateGaze` only the camera) |
+| Collecting consent **before** `captureProtocol`/`captureBaseline`/`calibrateGaze`/`watchQuality`, and calling them only from a gesture of the person | ✔ ([`PRIVACY.md` §8](PRIVACY.md#8--consent)) | — (it opens the camera in that call, and the microphone when it applies; `calibrateGaze` and `watchQuality` only the camera) |
 | How long a step lasts when the Engine does not say | ✔ | — |
 | Who closes a step (a cap, a button, a video) | ✔, with `responseClock` as data | — |
 | Checking each step's duration against the Engine's minimum and maximum | — | ✔ (`stepDurations`, §6) |
@@ -1065,7 +1065,7 @@ The browser carries no token: the proxy of §2.1 adds its own. How each step loo
 with the step's data (§6).
 
 ⚠️ **Consent is yours, and it goes before the call.** The SDK opens the camera —and the microphone if there is
-transcription (in recording, always)— when your code calls `captureProtocol` (or `captureBaseline`, or `calibrateGaze`, which opens only the camera), not before and
+transcription (in recording, always)— when your code calls `captureProtocol` (or `captureBaseline`, or `calibrateGaze` or `watchQuality`, which open only the camera), not before and
 without asking anything. Collect consent **before** that call and make it only from a gesture of the person (a click on
 your button, after accepting): nothing in the SDK guarantees that moment, only you
 ([`PRIVACY.md` §8](PRIVACY.md#8--consent)).
@@ -1134,7 +1134,7 @@ silently, with a 200. The constructor throws if it is missing, and it also throw
 reason written in the message. `triggerAnalysis` is the only one of those that **came back, but per capture**:
 see «Capturing without interpretation», below.
 
-The handle exposes eight things:
+The handle exposes nine things:
 
 | Method | What it does |
 |---|---|
@@ -1146,6 +1146,7 @@ The handle exposes eight things:
 | `openStream(userProtocolId, opts?)` | Opens the enrolment's stream before its capture, to hear the baseline's events; the `captureProtocol` of that `userProtocolId` on this client reuses its connection. See §3.3, «Baseline before the capture» |
 | `captureBaseline(opts)` | Records the user's baseline and sends it to the Engine. `{ userId, source, durationMs?, onStarted?, onProgress?, signal?, qualityFlags?, onQualityFlags?, stopOn? }`. `durationMs` defaults to **30,000**, range `[1 000, 60 000]`, integer — outside it, it throws `BaselineRequestError` (§7.2) **before** opening the camera. Returns `{ complete, missingOrders, packetsReceived, packetsExpected, framesSent, framesReceived, framesReceivedWithoutFeaturesMeta, framesReceivedWithoutFace, framesSentWithoutFeaturesMeta, framesWithoutPose, framesSentWithoutFace, framesMalformedDropped, packets, baselineAttemptId?, qualityFlags }`. `baselineAttemptId` is the Engine's id for the attempt (absent when it does not send it; §3.3, «Baseline before the capture»). `complete` is `true` (the Engine confirmed the whole sequence) or `null` (the Engine did not report it); **never `false`**, because an incomplete capture throws `BaselineIncompleteError` (§7.2) instead of resolving — `framesReceivedWithoutFeaturesMeta` is what the SERVER confirmed (`null` if it did not say); `framesReceivedWithoutFace` is the number of faceless frames the SERVER counted, summed over its answers (`null` if it did not say); `framesSentWithoutFeaturesMeta` is what THE CLIENT counted itself among what it did send, never `null`; `framesWithoutPose` counts the frames SENT with a face and without `headPose`; `framesSentWithoutFace`, those sent with no face (empty landmarks and blendshapes, `headPose: null`, no `rppg`); `framesMalformedDropped`, those NOT sent because landmarks and blendshapes disagreed (warning `frames.malformed`). `qualityFlags` (`false` or `{ thresholds?, raiseMs?, clearMs?, gapMs? }`) turns the quality flags off or tunes them; a value out of range throws `BaselineRequestError` and an unknown key `UnknownOptionError`, both **before** opening the camera. They watch from the frame after the first one with a face and a pose until the window closes: `onQualityFlags` fires on each change in that span, with `stepOrder: null`; the result's `qualityFlags` is its summary (`steps: []`), `null` with `qualityFlags: false`; and `SessionReport.hiddenMs` covers the same span. `stopOn` (`{ [flag]: ms }`, off by default) cuts the baseline in that span once a flag has stayed raised that many ms, counted from when it is raised (so `raiseMs + ms` without a face for `no-face`): the promise rejects with `CaptureQualityError` (`flag`, `ms`) and **the Final is not sent**; the per-frame flags count media time and a gap or a hidden tab breaks their streak, `hidden` and `no-frames` count wall time (`no-frames` never cuts a hidden tab; `hidden` cuts at the latest on return, since a hidden tab slows the timers); a flag that cannot be evaluated never cuts. An unknown flag throws `UnknownOptionError`, a duration that is not a finite number > 0 or a `stopOn` with `qualityFlags: false` throws `BaselineRequestError`, both **before** opening the camera. Only one capture per `userId` at a time on this page — a second one while the first is still in flight also throws `BaselineRequestError` (§7.2) |
 | `calibrateGaze(opts)` | Calibrates the gaze tracker before the baseline, as a capture of its own: opens the camera, feeds the tracker while `gaze.calibrate()` shows its points, stops, and resolves with the `CalibrationReport` (also with `ok: false`). `{ gaze, source, onTarget, points?, managedBySdk?, onNotice?, signal?, onStarted? }` (`CalibrateGazeOptions`). Sends nothing to the Engine and opens no microphone. Live only. See §3.3, «Calibrating the gaze before the baseline» |
+| `watchQuality(opts)` | Watches the quality flags of the camera with nothing sent to the Engine, to place the person before the baseline: opens the camera and resolves, with kodec's first frame (with or without a face), with a `QualityWatch` whose `stop()` resolves with the `QualitySummary` and whose `done` rejects if the camera is lost or your `signal` aborts. `{ source, onQualityFlags?, onQualityValues?, qualityFlags?, signal?, onStarted? }` (`WatchQualityOptions`, at least one of the two callbacks). Opens no microphone. Live only. See §3.3, «Checking the placement before the baseline» |
 
 The session is driven by steps:
 
@@ -1858,6 +1859,109 @@ What the example does, and why:
   is calibrated although nobody follows the points. On a phone, the address bar appearing or hiding changes
   `innerHeight` by more than 4 px and triggers the warning.
 
+#### Checking the placement before the baseline: `client.watchQuality`
+
+A placement screen (is the person seen well, and what to fix) needs the quality flags before anything is recorded.
+`client.watchQuality(opts)` gives them with nothing sent to the Engine: it opens the camera, hands each kodec frame to
+the same quality monitor as the baseline and the capture —the same seven flags, thresholds and stability, from the same
+`qualityFlags` of the client and the call—, and runs until you stop it. No request, no session, no stream, no startup
+report, no microphone and no `SessionReport`. It resolves with a `QualityWatch`: `stop()` ends it and resolves with
+the `QualitySummary` (`steps: []`); `done` rejects if something cuts it first.
+
+```ts runnable watch
+import { createProtocolClient, type QualityFlagsEvent, type QualityValuesEvent } from '@neurologyca/capture'
+
+declare const camera: MediaStream   // the camera your page opened, kept open for every call
+declare const ui: {
+  showFlags(e: QualityFlagsEvent): void; drawGuide(e: QualityValuesEvent): void; personIsReady(): Promise<void>
+}
+
+const client = createProtocolClient({ baseUrl: '/engine', taxonomy: { contextId: 'your_context_id' }, keepPrepared: true })
+const source = { type: 'stream' as const, stream: camera }
+const userId = 'user-7'
+const userProtocolId = '9f8e7d6c-5b4a-4321-8fed-cba987654321'
+const protocolMechanicId = '1a2b3c4d-0000-4000-8000-000000000001'
+
+// While the person reads the instructions: prepare() is refused while a watch runs.
+await client.prepare()
+// Only from the person's click, after consent.
+const watch = await client.watchQuality({ source, onQualityFlags: ui.showFlags, onQualityValues: ui.drawGuide })
+try {
+  await Promise.race([ui.personIsReady(), watch.done])   // done rejects if the camera is lost while waiting
+} finally {
+  await watch.stop()   // always the same promise, and it never rejects
+}
+// client.calibrateGaze({ gaze, source, onTarget }) goes here when you calibrate the gaze (above).
+await client.captureBaseline({ userId, source })
+const session = await client.captureProtocol({ userProtocolId, protocolMechanicId, source })
+// the steps, then:
+await session.stop()
+client.release()
+```
+
+What the example does, and why:
+
+- **The order.** `createProtocolClient({ keepPrepared: true })` → `prepare()` → `watchQuality({ source })` until the
+  person is well placed → `stop()` → `calibrateGaze` if you calibrate the gaze (above) → `captureBaseline` →
+  `captureProtocol` → `client.release()`. With `keepPrepared` the watch borrows and hands back the face model as a
+  baseline does, so it loads once for every call; the same camera and the same `source` go to every call, opened once
+  as `{ type: 'stream', stream }` (the SDK never stops the tracks of a `stream` you pass, however the watch ends).
+- **`prepare()` goes before the watch.** While a watch runs, `prepare()` rejects with `PrepareError`
+  `'capture-in-progress'`, and a preparation still loading when the watch starts can be cut. Prepare while the person
+  reads the instructions and wait for it, then watch.
+- **From the first frame, with or without a face.** The call resolves with kodec's first frame, face or not: a person
+  out of the picture is `no-face`, not a failure. The flags and values of that first frame, and a `hidden` if the
+  page is already hidden, can reach your callbacks before the call resolves. A baseline, by contrast, waits for the
+  first face before it starts watching. Waiting for the first frame only fails when **no** frame arrives at all, after 15 s
+  (longer only after a model reload, up to `startup.timeouts.vision.totalMs`): `CaptureStartError` with `stage: 'first-frame'`, `reason: 'timeout'` and the message
+  `first-frame.no-frames`.
+- **`onQualityFlags` and `onQualityValues`; at least one.** `onQualityFlags` hears each change, the same
+  `QualityFlagsEvent` as in a capture with `stepOrder: null`. `onQualityValues` hears every frame kodec delivers,
+  `{ values, face, atMs }` (`QualityValuesEvent`): the values to draw a continuous guide (`null` is not measured).
+  A watch with neither throws `QualityWatchRequestError`. An exception thrown by them is swallowed.
+- **`qualityFlags` always on.** The call's `qualityFlags` tunes them key by key over the client's, but a watch never
+  runs without them: the client's `false` does not apply (with nothing on the call, the defaults), and `false` on the
+  call, or a value out of range, throws `QualityWatchRequestError`.
+- **No callback after the end.** Once `stop()`, a cut or your `signal` ends the watch, your callbacks are
+  disconnected: no final `cleared` arrives, so clear your interface yourself when you stop.
+- **A `no-frames` after a reload.** When kodec reloads the face model in the middle (a lost GPU context, say), no frame
+  arrives for a while, and `no-frames` can rise for some 3-4 s; it clears with the next frame.
+- **What cuts it.** A camera lost (unplugged, revoked, taken by another app) makes `done` reject with
+  `CaptureLostError` (`E_CAPTURE_LOST`); its `detectedBy` can be `'track-ended'`, `'track-state'` or
+  `'codec-failed'` (the face analysis stopped working), depending on the browser: do not branch on one. Your `signal`
+  makes it reject with `CaptureAbortedError`. Before the call resolves, the same failures reject the call itself. After
+  a cut, `stop()` still resolves with the summary up to the cut. If nobody listens to `done`, its rejection does not
+  reach `unhandledrejection`.
+- **One at a time.** A second `watchQuality` while one runs throws `QualityWatchInProgressError`
+  (`E_QUALITY_WATCH_IN_PROGRESS`), and so do `captureProtocol`, `captureBaseline` and `calibrateGaze` while a
+  watch runs; a watch while a capture or a baseline of the client runs throws `QualityWatchRequestError`
+  (`E_QUALITY_WATCH_REQUEST`), and while it calibrates, `CalibrationInProgressError` (§7.2). After
+  `await watch.stop()`, or a rejection, the client is free at once.
+- **React mounts twice.** With StrictMode an effect runs, is cleaned up and runs again: abort the first watch with its
+  `signal` and let the second call wait until the first has settled.
+
+```ts
+// React's StrictMode runs an effect twice in development: abort the first watch and let the second wait until the
+// first has settled, or it throws QualityWatchInProgressError.
+let previous: Promise<unknown> = Promise.resolve()   // outside the component
+useEffect(() => {
+  const ctl = new AbortController()
+  const call = previous.then(() => client.watchQuality({ source, onQualityFlags: setFlags, signal: ctl.signal }))
+  previous = call.then((w) => w.done, () => undefined).catch(() => undefined)
+  return () => ctl.abort()
+}, [])
+```
+
+- **When `keepPrepared` does not save the second load.** The face is loaded again after the watch if what
+  `prepare()` prepared has the speech alive and kodec does not keep it at the stop, after `client.release()` during
+  the watch, and when kodec does not hand the face back at the stop (a reload in flight or failed, a face that kept
+  failing on every frame, or a lost GPU context).
+- **The startup** has the calibration's stages: `engine-setup`, `device`, `camera`, `face-model`,
+  `first-frame`, and `speech` always `skipped`, with `kind: 'quality-watch'` in `onStartupStage`; no startup report
+  is sent, even with `startup.report`.
+- **Live only, from a camera.** `source` is `{ type: 'webcam' }` or `{ type: 'stream', stream }`; a client in
+  `mode: 'record'` throws `UnknownOptionError`. There is no `stopOn`: a watch cuts nothing, it only reports.
+
 ### 3.4 · Client options
 
 All the options of `createProtocolClient` and of `captureProtocol`, with their defaults, are in
@@ -1868,7 +1972,7 @@ after a failure, long captures, how much was transcribed, a capture token in the
 #### Capture quality: `qualityFlags` and `onQualityFlags`
 
 Seven flags, `QUALITY_FLAGS` (`no-face`, `head-pose`, `off-center`, `face-small`, `low-light`, `no-frames`, `hidden`),
-watch every live capture and every baseline, on by default: `qualityFlags` on the client or on a call tunes them or turns
+watch every live capture, every baseline and every `client.watchQuality()`, on by default: `qualityFlags` on the client or on a call tunes them or turns
 them off, and `onQualityFlags` on a call hears each change. They are there so you can tell the person what to fix while
 there is still time. They travel nowhere: the Engine receives the same frames with them or without them. The SDK paints
 nothing: the texts are yours, and the table suggests one per flag.
@@ -1889,18 +1993,19 @@ A strong occlusion ends in `no-face` and a backlight darkens the face (`low-ligh
 frame with no face evaluates none of the other per-frame flags; one without `featuresMeta` evaluates neither
 `off-center` nor `face-small`.
 
-- **The event.** `onQualityFlags(e)` is an option of each `captureProtocol` and `captureBaseline` call, not of the
+- **The event.** `onQualityFlags(e)` is an option of each `captureProtocol`, `captureBaseline` and `watchQuality` call, not of the
   client, and it fires only when the raised or unevaluated flags change:
   `{ flags, raised, cleared, unevaluated, atMs, stepOrder, values }`. `flags` are the raised ones now; `raised` and `cleared`, what this change raised and
   cleared; `unevaluated`, the per-frame flags that cannot be evaluated now (no frames, no face, no pose, no
   `featuresMeta`, no face light). `cleared` is only «raised → clear»: a raised flag that can no longer be evaluated
   moves to `unevaluated`, not to `cleared`. Every list follows the order of `QUALITY_FLAGS`. `atMs` is the wall
-  clock (epoch ms); `stepOrder` is the step of the last frame, `null` outside a step and always in a baseline. An
+  clock (epoch ms); `stepOrder` is the step of the last frame, `null` outside a step and always in a baseline and a watch. An
   exception thrown by it is swallowed.
 - **`values` is not a continuous stream.** It is the last measure when the change happened: `pitchDeg`, `yawDeg`,
   `rollDeg`, `insideRatio`, `faceHeightRatio`, `faceLuma`; `null` is not measured. For a live value (a centring
-  guide, say) use the client's `onLive` (the pose, ~30 Hz) and `onLandmarks`; they do not arrive during
-  `captureBaseline`, where `values` is all there is.
+  guide, say) before the baseline, use `client.watchQuality({ onQualityValues })`: the same values on every frame kodec
+  delivers (§3.3, «Checking the placement before the baseline»). During a capture, the client's `onLive` (the pose,
+  ~30 Hz) and `onLandmarks`; they do not arrive during `captureBaseline`, where `values` is all there is.
 - **Stability.** A per-frame flag is raised once its condition has held for `raiseMs` (500) and cleared once it has been
   gone for `clearMs` (500), in media time (the frames' `clientTsMs`). It starts unevaluated. The session flags change
   at once.
@@ -1916,14 +2021,16 @@ frame with no face evaluates none of the other per-frame flags; one without `fea
   received while raised, time raised, the longest stretch; media time for the per-frame flags, wall time for
   `no-frames` and `hidden`), or `null` when the flag was never evaluated (`low-light` without the face's light).
   `steps` holds the same per step, with its `stepOrder`; a frame outside every step counts only in the totals, and a
-  baseline has `steps: []`. With the flags off, `qualityFlags` is `null`. In a protocol capture they watch until
+  baseline has `steps: []`. A watch gives the same summary, with `steps: []`, in `stop()`. With the flags off, `qualityFlags` is `null`. In a protocol capture they watch until
   `stop()` or `abort()` stops the camera: the wait for the results and the interpretation after it raises nothing
   and adds nothing, so `byFlag.hidden` ends there while `SessionReport.hiddenMs` goes on until the session closes.
 - **Configuration.** `qualityFlags: false | { thresholds?, raiseMs?, clearMs?, gapMs? }` on the client and on each
   call. The call wins key by key, and `thresholds` field by field; `false` on a call turns them off, and an object on a
   call turns them on even if the client said `false`. Ranges: [`SDK-OPTIONS.md`](SDK-OPTIONS.md) §1.16. A value out of
   range throws `UnknownOptionError` in `createProtocolClient` and `captureProtocol` and `BaselineRequestError` in
-  `captureBaseline`; an unknown key, `UnknownOptionError`.
+  `captureBaseline`; an unknown key, `UnknownOptionError`. **`watchQuality` is the exception**: calling it is asking
+  for the flags, so the client's `false` does not turn them off there (with nothing on the call, the defaults), and
+  `false` on the call, like a value out of range, throws `QualityWatchRequestError`.
 - **Where there are none.** Record mode has no live flags: kodec does not run while recording, and
   `captureProtocol` rejects `qualityFlags` and `onQualityFlags` there with `UnknownOptionError`. The processor's
   replay summarises the recording in its `SessionReport.qualityFlags`, with no `onQualityFlags`, without `hidden` or
@@ -3861,8 +3968,8 @@ really unites them, synchronous or not: they arrive **directly at the caller**, 
 | `FlowUnsupportedError` | `E_FLOW_UNSUPPORTED` | The mechanic's `flowMode` is not supported |
 | `EmptyStepError` | `E_EMPTY_STEP` | A step closed without a single frame. Almost unreachable in a baseline: its frames without a face are sent, and the Engine judges the attempt (`invalid`) |
 | `CaptureStartError` | `E_CAPTURE` | The camera was granted but kodec produced no usable frame. That is how it is told apart from a denied `getUserMedia`, which arrives as the browser's `DOMException`. With `{ type: 'video', el }` it throws **in less than a second** if the `<video>` is still paused, or has already ended, and says so: start it with `play()` **inside `onStarted`**. It always carries `stage` and `reason`: `'face-model'` (`'timeout'`: `startup.timeouts.vision.totalMs` ran out; `'error'`: the load failed), `'first-frame'` (`'timeout'`: 15 s with no frame) or `'source'` (`'paused'` or `'metadata'`: the `<video>`; `'error'`: kodec refused to start with that source, for example without a video track, or the source had already ended: a `stream` whose video track was stopped or whose device went away, or a `<video>` that has ended, fails before loading anything with «the capture source has already ended: pass a live stream or a video that is still playing»; a webcam whose picture stops while the capture is starting, before it opens its session in the Engine (also with a first frame already seen, or while transcription starts, without waiting for the speech model to finish loading), fails with «the camera stopped sending video while the capture was starting: check that no other app is using it and try again», with no `E_CAPTURE_LOST` and no `invalidated` (in a baseline, with a webcam or a stream, a video track that ends before the first frame fails at once, `'source'`/`'error'`, without waiting out the first-frame wait: with a webcam with this same error, with a stream with «the capture source has already ended: pass a live stream or a video that is still playing»); the SDK never stops the tracks of a stream you pass, so a live one works for one capture after another), and `userMessage`, the message for the person (§3.6) |
-| `CaptureAbortedError` | `E_CAPTURE_ABORTED` | You cancelled the capture with `signal` (§3.6), at startup or, in a baseline, while it was running. `stage` says where it was and `userMessage` carries the `capture.aborted` message. It is not a camera failure: `classifyMediaError` gives `null` |
-| `CaptureLostError` | `E_CAPTURE_LOST` | The camera was lost while the capture was running: `detectedBy` is `'track-ended'` (its video track ended) or `'track-state'` (its state says the picture stopped). `classifyMediaError` gives `'camera-lost'`. It has no `messageKey` or `userMessage`: what the person reads is yours |
+| `CaptureAbortedError` | `E_CAPTURE_ABORTED` | You cancelled the capture with `signal` (§3.6), at startup or, in a baseline or a quality watch (`watchQuality`, whose `done` rejects with it), while it was running. `stage` says where it was and `userMessage` carries the `capture.aborted` message. It is not a camera failure: `classifyMediaError` gives `null` |
+| `CaptureLostError` | `E_CAPTURE_LOST` | The camera was lost while the capture was running, or (in a quality watch) the face analysis stopped working: `detectedBy` is `'track-ended'` (its video track ended), `'track-state'` (its state says the picture stopped) or `'codec-failed'` (only in a quality watch: kodec's face analysis stopped working and could not be recovered). `classifyMediaError` gives `'camera-lost'`. It has no `messageKey` or `userMessage`: what the person reads is yours |
 | `CaptureQualityError` | `E_CAPTURE_QUALITY` | The capture was cut because a quality flag stayed raised, as you asked with `stopOn`: `flag` says which and `ms` for how long. It is not a camera failure: `classifyMediaError` gives `null`. It has no `messageKey` or `userMessage` |
 | `UnknownOptionError` | `E_UNKNOWN_OPTION` | `createProtocolClient` or `createRecordingClient` received a key they do not have (it throws when the client is built; if it belongs to each capture, like `signal`, the message says it goes in `captureProtocol`), or `captureProtocol` received an option it does not have, **or an option it does have with an invalid value**: a `captureId` that is not a uuid, a `durationMs` out of range. It throws **before** touching the camera, the SSE or the network. If the option belongs to the client —`fps`, `batchMs`, `transcribe`…—, the message says it goes in `createProtocolClient`. Also `step(n).start()` and `step(n).run()`: `start()` throws on the spot, `run()` rejects. A `mediaId` there says it is called `mediaPid` |
 | `MediaUnknownError` | `E_MEDIA_UNKNOWN` | The `mediaPid` of `step(n).start()`/`run()` is not that step's (neither from its `media[]` nor from its `phases[]`), or is not a text. It throws **before** moving anything: the step stays open to a correct `start()`. The message carries the pids it would have accepted. It also arrives at `end()` if the Engine itself rejects the pid with a 400 `KPN-EMO-MEDIA` —the plan and its catalogue do not match—, instead of an `E_UPLOAD_FAILED` with no clue. ⚠️ **That second case cannot be recovered**: the step is already closed and cannot be reopened, and the session is left invalid. Do `abort()` and repeat the capture. See §3.4, «Saying which media was shown» |
@@ -3877,9 +3984,11 @@ really unites them, synchronous or not: they arrive **directly at the caller**, 
 | `StreamInUseError` | `E_STREAM_IN_USE` | Thrown by `client.openStream()`, synchronously, while a capture of that `userProtocolId` uses this client's stream of it: a handle with a capture listening on it, a capture with its own stream, or the connection of a closed handle still kept for its capture. Call it again once that capture ends (§3.3, «Baseline before the capture») |
 | `CalibrationRequestError` | `E_CALIBRATION_REQUEST` | Thrown by `client.calibrateGaze()` **before** opening the camera: its options are malformed (a `gaze` that is not a tracker from `createGazeTracker()`, an `onTarget` that is not a function, `managedBySdk: true` without `onNotice`, a `source` missing or other than `{ type: 'webcam' }` or `{ type: 'stream', stream }`), or a capture or a baseline of this client is running (a capture whose `stop()` rejected with a usage error, such as `E_PLAN_INCOMPLETE`, is still running until its `abort()`). An unknown key is `E_UNKNOWN_OPTION` |
 | `CalibrationInProgressError` | `E_CALIBRATION_IN_PROGRESS` | Thrown **before** opening the camera: by `client.calibrateGaze()` while this client is calibrating, or while that gaze tracker is being calibrated (by a `calibrateGaze()` of any client, or by its own `calibrate()` or `recalibrate()`); by `captureProtocol()` while this client is calibrating, or when its `gaze` is being calibrated by a `calibrateGaze()` of any client; by `captureBaseline()` while this client is calibrating. Wait for the calibration to end |
+| `QualityWatchRequestError` | `E_QUALITY_WATCH_REQUEST` | Thrown by `client.watchQuality()` **before** opening the camera: its options are malformed (a `source` missing or other than `{ type: 'webcam' }` or `{ type: 'stream', stream }`, a callback that is not a function, neither `onQualityFlags` nor `onQualityValues`, or `qualityFlags: false`), or a capture or a baseline of this client is running. An unknown key (including `stopOn`: a watch cuts nothing) is `E_UNKNOWN_OPTION` |
+| `QualityWatchInProgressError` | `E_QUALITY_WATCH_IN_PROGRESS` | Thrown **before** opening the camera: by `client.watchQuality()` while another watch of this client runs, and by `captureProtocol()`, `captureBaseline()` and `calibrateGaze()` while this client is watching quality. Stop the watch first |
 
 ⚠️ **`AnalysisFailedError` is not the only exception of `client.analyze()` — there are another
-TWO, and neither of them extends `ProtocolUsageError`** (unlike the twenty-five above):
+TWO, and neither of them extends `ProtocolUsageError`** (unlike the twenty-seven above):
 
 | Class | `code` | When |
 |---|---|---|

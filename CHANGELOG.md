@@ -7,7 +7,7 @@ break, and every breaking change is listed under **Breaking**.
 `@neurologyca/capture` is the browser half of the Neurologyca capture SDK; `@neurologyca/capture-server` is the backend
 half, with its own changelog. The integration guides ship in this package, in its docs folder.
 
-## [0.49.0-rc.2] - 2026-12-03
+## [0.49.0-rc.3] - 2026-12-09
 
 This is a release candidate, published with the `next` tag: `latest` does not move. Install it with
 `npm install @neurologyca/capture@next` or with the exact version. It carries everything in the 0.48.0 candidate. Its
@@ -17,6 +17,8 @@ anything new for the quality flags or for the device in the session report, whic
 (`@neurologyca/capture-server` 0.22.0-rc.0), as for the 0.48.0 candidate. The gaze calibration before the baseline
 (`client.calibrateGaze()`) needs nothing from the Engine either: it sends it nothing, and `@neurologyca/capture-server`
 does not change for it.
+The quality watch before the capture (`client.watchQuality()`) needs nothing from the Engine or from your server: it
+sends nothing, and `@neurologyca/capture-server` does not change for it.
 
 ### Breaking
 
@@ -40,9 +42,54 @@ does not change for it.
 - **`StartupStageEvent.kind` gains `'calibration'`** (the stage events of `client.calibrateGaze()`): an exhaustive
   `switch` over it no longer compiles until it handles it. `StartupReport.kind` does not change: a calibration freezes
   no startup report.
+- **`StartupStageEvent.kind` gains `'quality-watch'`** (the stage events of `client.watchQuality()`): an exhaustive
+  `switch` over it no longer compiles until it handles it. `StartupReport.kind` does not change: a watch freezes no
+  startup report.
+- **`StartupMessageKey` gains `'first-frame.no-frames'`**: an exhaustive `switch` over it, or a `Record` of your own
+  texts keyed by it, no longer compiles until it handles it.
+- **`CaptureLostError.detectedBy` gains `'codec-failed'`**: the face analysis stopped working in the middle. Only
+  `client.watchQuality()` emits it; an exhaustive `switch` over it no longer compiles until it handles it.
 
 ### Added
 
+- **`client.watchQuality(opts)`** and its options type **`WatchQualityOptions`**: the capture-quality flags of the
+  camera with nothing sent, to help the person get placed before the baseline, on the live client. It opens the camera
+  without the microphone and reports from kodec's first frame, with or without a face, until you stop it: it has no
+  duration and cuts nothing. It takes `source` (`{ type: 'webcam' }` or `{ type: 'stream', stream }`, whose tracks are
+  never stopped; `{ type: 'video' }` is refused), `onQualityFlags` (the same event as a capture's, with
+  `stepOrder: null`) and/or `onQualityValues` (at least one of the two), `qualityFlags` (as in `captureBaseline`; it
+  wins over the client's key by key, `false` is not accepted, and with the client's `qualityFlags: false` the watch
+  runs with the defaults), `signal` and `onStarted`. Nothing reaches the Engine nor your server: no request, no
+  session, no startup report, no `SessionReport`. With `keepPrepared` it borrows the prepared or kept face and leaves
+  it kept, as `calibrateGaze()` does (never the speech); without it, it never adopts. `keepPrepared` does not spare a
+  second load of the face when what was prepared has the speech alive and kodec does not keep it at the stop, when
+  `client.release()` is called during the watch, or when kodec does not hand the face back at the stop (a reload in
+  flight or failed, frames that kept failing, a lost GPU context). Exceptions thrown by the
+  callbacks are swallowed, and none is called after the watch ends. A startup failure rejects with
+  `CaptureStartError`; `signal` before it resolves, with `CaptureAbortedError`; a camera lost, or the face analysis
+  stopping, between the first frame and the resolution, with `CaptureLostError`. Live only: in `mode: 'record'` it
+  throws `UnknownOptionError`, and `createRecordingClient` does not have it.
+- **`QualityWatch`**, what `watchQuality()` resolves with: `stop()` stops the watch and the camera the SDK opened and
+  resolves with the `QualitySummary` (`steps: []`); it is always the same promise and never rejects (after a cut, it
+  resolves with the summary up to the cut). `done` resolves with the summary when the watch ends through `stop()`, and
+  rejects with `CaptureLostError` (the camera lost, or the face analysis stopped working: `detectedBy`
+  `'track-ended'`, `'track-state'` or `'codec-failed'`) or `CaptureAbortedError` (`signal`) if something cuts it
+  first; a rejection nobody listens to does not reach `unhandledrejection`.
+- **`QualityValuesEvent`** (`{ values, face, atMs }`): the measured values of every frame kodec delivers (`null` is
+  not measured), whether it carries a complete face, and the wall clock of the delivery.
+- **`QualityWatchRequestError`** (`E_QUALITY_WATCH_REQUEST`): malformed `watchQuality` options, no callback,
+  `qualityFlags: false`, a value out of range, or a capture or a baseline of the same client running. An unknown key,
+  `stopOn` included, throws `UnknownOptionError`. **`QualityWatchInProgressError`**
+  (`E_QUALITY_WATCH_IN_PROGRESS`): a watch already running on that client. Both are `ProtocolUsageError` and are
+  thrown before the camera is opened. One watch at a time per client. While a `calibrateGaze()` of the same client runs,
+  `watchQuality` throws `CalibrationInProgressError`, also before the camera is opened.
+- **The startup message `first-frame.no-frames`**: in a quality watch, a first-frame timeout (no picture at all from
+  the camera, whatever the source) carries it. Spanish: «La cámara no está entregando imagen. Comprueba que no esté
+  tapada ni en uso por otra aplicación, e inténtalo de nuevo.» English: «The camera is not delivering any picture.
+  Check that it is not covered or in use by another app, and try again.»
+- **`kind: 'quality-watch'` in the startup stage events** of `watchQuality()`: the same stages as a calibration
+  (`engine-setup`, `device`, `camera`, `face-model`, `first-frame` and `speech`, always `skipped`, `'not-requested'`);
+  never `engine-session`, no `startup.ready` and no startup report.
 - **`client.calibrateGaze(opts)`** and its options type **`CalibrateGazeOptions`**: calibrates a `GazeTracker` in a
   capture of its own, before the baseline, on the live client. It takes `gaze`, `source` and `onTarget`; `points`,
   `managedBySdk` and `onNotice` as in `gaze.calibrate()`; `signal` and `onStarted` as in `captureBaseline`. It
@@ -135,8 +182,11 @@ does not change for it.
   package. kodec 5.1.0 reports the light of the face on every frame whose previous frame had a face, so `low-light`
   can be evaluated once you set `thresholds.lowLightMinLuma`. A reading that is not a finite number counts as no
   reading, never as light enough.
-- **While `calibrateGaze()` runs**, `captureProtocol` and `captureBaseline` of the same client throw
+- **While `calibrateGaze()` runs**, `captureProtocol`, `captureBaseline` and `watchQuality` of the same client throw
   `CalibrationInProgressError`, and `prepare()` rejects with `PrepareError` `'capture-in-progress'`.
+- **While `watchQuality()` runs**, `captureProtocol`, `captureBaseline` and `calibrateGaze` of the same client throw
+  `QualityWatchInProgressError`, and `prepare()` rejects with `PrepareError` `'capture-in-progress'`: prepare before
+  the watch.
 - **A calibration clears what the tracker remembered**: when a calibration pass begins (also one that is then
   aborted), `gaze.history.calibration`, `gaze.history.recalibrations` and `gaze.calibratedWindow` are emptied.
 - **The gaze smoothing starts again** when a face comes back more than 1 s after the last one, so what came before the

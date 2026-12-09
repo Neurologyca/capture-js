@@ -179,6 +179,8 @@ export { BaselineIncompleteError, BaselineRequestError } from './engine2/errors'
 
 export type { CalibrateGazeOptions } from './engine2/gazeCalibration'
 export { CalibrationRequestError, CalibrationInProgressError } from './engine2/errors'
+export type { WatchQualityOptions, QualityValuesEvent, QualityWatch } from './engine2/qualityWatch'
+export { QualityWatchRequestError, QualityWatchInProgressError } from './engine2/errors'
 
 
 

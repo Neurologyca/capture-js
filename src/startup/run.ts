@@ -204,7 +204,7 @@ export function beginStartup(deps: StartupRunDeps): StartupRun {
 
   const build = (seq: number, outcome: StartupReport['outcome'], partialReason: StartupReport['partialReason'],
     transcriptionGate: StartupReport['transcriptionGate'], device: DeviceDiagnosis | null): StartupReport => {
-    if (deps.kind === 'calibration') throw new Error('internal: a calibration startup freezes no report')
+    if (deps.kind === 'calibration' || deps.kind === 'quality-watch') throw new Error(`internal: a ${deps.kind} startup freezes no report`)
     return buildStartupReport({
       tracker, kind: deps.kind, mode: deps.mode, seq, outcome, partialReason, startedAtWall, only: deps.stages,
       level, cutBy, prepared, kept, estimatedSpeechMs: speechEstimate(device), transcription,
@@ -221,7 +221,7 @@ export function beginStartup(deps: StartupRunDeps): StartupRun {
   
   
   
-  const sender = startup.report && deps.kind !== 'calibration' ? createStartupReportSender({ url: startup.report.url, on: startup.report.on, seams }) : null
+  const sender = startup.report && deps.kind !== 'calibration' && deps.kind !== 'quality-watch' ? createStartupReportSender({ url: startup.report.url, on: startup.report.on, seams }) : null
   const doc = seams?.doc ?? (typeof document !== 'undefined' ? document : undefined)
   const win = seams?.win ?? (typeof window !== 'undefined' ? window : undefined)
   let sentThisHiddenEpisode = false
@@ -277,7 +277,7 @@ export function beginStartup(deps: StartupRunDeps): StartupRun {
       const transcriptionGate = gate ?? (device?.gate ? { ...device.gate, pending: false } : null)
       const { outcome, partialReason } = ownOutcome ?? startupOutcome({ settled, error, speechRequested: deps.speechRequested, stages })
       stopPartials()
-      if (deps.kind === 'calibration') return null
+      if (deps.kind === 'calibration' || deps.kind === 'quality-watch') return null
       frozen = deepFreeze(build(partials + 1, outcome, partialReason, transcriptionGate, device))
       sender?.send(frozen)
       return frozen
@@ -298,13 +298,13 @@ export function beginStartup(deps: StartupRunDeps): StartupRun {
     },
     noteCutBy() { onlyFor('prepare', 'noteCutBy'); if (!closed) cutBy = 'capture' },
     
-    notePrepared(block) { onlyFor(['capture', 'baseline', 'calibration'], 'notePrepared'); if (!closed) prepared = { ...block } },
+    notePrepared(block) { onlyFor(['capture', 'baseline', 'calibration', 'quality-watch'], 'notePrepared'); if (!closed) prepared = { ...block } },
     noteEstimatedSpeechMs(ms) {
-      if (deps.kind === 'baseline' || deps.kind === 'calibration') throw new Error(`internal: noteEstimatedSpeechMs() on a ${deps.kind} startup (no speech)`)
+      if (deps.kind === 'baseline' || deps.kind === 'calibration' || deps.kind === 'quality-watch') throw new Error(`internal: noteEstimatedSpeechMs() on a ${deps.kind} startup (no speech)`)
       if (!closed) { estimatedSpeechMs = ms; estimateFrom = null }
     },
     estimateSpeechAtFreeze(speechWeights) {
-      if (deps.kind === 'baseline' || deps.kind === 'calibration') throw new Error(`internal: estimateSpeechAtFreeze() on a ${deps.kind} startup (no speech)`)
+      if (deps.kind === 'baseline' || deps.kind === 'calibration' || deps.kind === 'quality-watch') throw new Error(`internal: estimateSpeechAtFreeze() on a ${deps.kind} startup (no speech)`)
       if (!closed) estimateFrom = { speechWeights }
     },
     noteTranscription(t) { onlyFor('prepare', 'noteTranscription'); if (!closed) transcription = t },
@@ -313,7 +313,7 @@ export function beginStartup(deps: StartupRunDeps): StartupRun {
     diagnosisSettled: () => settled.then(() => deviceNow()),
     abandon() {
       if (closed) return frozen
-      if (deps.kind === 'calibration') {
+      if (deps.kind === 'calibration' || deps.kind === 'quality-watch') {
         closed = true
         if (timer !== undefined) clearTimeout(timer)
         stopPartials()

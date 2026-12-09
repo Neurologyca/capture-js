@@ -20,6 +20,7 @@ export const STARTUP_MESSAGES: Readonly<Record<StartupLocale, Readonly<Record<St
     'first-frame.timeout': 'No se te ve. Ponte frente a la cámara, con la cara iluminada, e inténtalo de nuevo.',
     'first-frame.timeout-media': 'No se ve ninguna cara en el vídeo. Comprueba que se vea una cara de frente y bien iluminada, e inténtalo de nuevo.',
     'first-frame.face-reload-failed': 'El análisis facial dejó de funcionar al empezar y no se pudo volver a preparar. Recarga la página para intentarlo de nuevo.',
+    'first-frame.no-frames': 'La cámara no está entregando imagen. Comprueba que no esté tapada ni en uso por otra aplicación, e inténtalo de nuevo.',
     'camera.timeout': 'La cámara no respondió a tiempo. Recarga la página para intentarlo de nuevo.',
     'capture.aborted': 'Se canceló la captura.',
     'startup.ready': 'Todo listo.',
@@ -43,6 +44,7 @@ export const STARTUP_MESSAGES: Readonly<Record<StartupLocale, Readonly<Record<St
     'first-frame.timeout': 'We cannot see you. Face the camera, with your face well lit, and try again.',
     'first-frame.timeout-media': 'No face can be seen in the video. Check that a face is visible, facing forward and well lit, and try again.',
     'first-frame.face-reload-failed': 'Face analysis stopped working as it started and could not be set up again. Reload the page to try again.',
+    'first-frame.no-frames': 'The camera is not delivering any picture. Check that it is not covered or in use by another app, and try again.',
     'camera.timeout': 'The camera did not respond in time. Reload the page to try again.',
     'capture.aborted': 'The capture was cancelled.',
     'startup.ready': 'All set.',
@@ -126,6 +128,7 @@ export function messageKeyFor(
   source: 'cache' | 'network' | 'unknown' = 'unknown',
   
   
+  
   kind: StartupRunKind = 'capture',
   
   
@@ -154,6 +157,8 @@ export function messageKeyFor(
     if (status === 'failed' && reason === 'error') return 'face-model.error'
   }
   if (stage === 'first-frame' && status === 'failed' && reason === 'timeout') {
+    
+    if (kind === 'quality-watch') return 'first-frame.no-frames'
     return sourceKind === 'media' ? 'first-frame.timeout-media' : 'first-frame.timeout'
   }
   if (stage === 'camera' && status === 'failed' && reason === 'timeout') return 'camera.timeout'

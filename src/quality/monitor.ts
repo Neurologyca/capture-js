@@ -2,6 +2,7 @@
 import type { BackendFrame } from '../types'
 import type { ResolvedQualityConfig } from './config'
 import { QUALITY_FLAGS, type FaceLumaReading, type FrameQualityFlag, type QualityFlag, type QualityValues } from './flags'
+import type { FrameShape } from '../engine2/frameShape'
 import { measureFrame, PITCH_POSITIVE_IS_UP } from './measure'
 
 /** A change in the set of raised or unevaluated quality flags. Every list follows the order of `QUALITY_FLAGS`. */
@@ -66,6 +67,8 @@ export interface QualityMonitorOptions {
   pitchPositiveIsUp?: boolean
    
   startWall?: number | null
+   
+  onValues?: (values: QualityValues, shape: FrameShape) => void
 }
 
 const FRAME_FLAGS: readonly FrameQualityFlag[] = ['no-face', 'head-pose', 'off-center', 'face-small', 'low-light']
@@ -128,6 +131,7 @@ export class QualityMonitor {
   private readonly live: boolean
   private readonly now: () => number
   private readonly onChange: ((e: QualityFlagsEvent) => void) | undefined
+  private readonly onValues: ((values: QualityValues, shape: FrameShape) => void) | undefined
   private readonly stopOn: StopOnConfig | null
   private readonly pitchUp: boolean
 
@@ -156,6 +160,7 @@ export class QualityMonitor {
     this.live = o.mode === 'live'
     this.now = o.now
     this.onChange = o.onChange
+    this.onValues = o.onValues
     this.stopOn = o.stopOn ?? null
     this.pitchUp = o.pitchPositiveIsUp ?? PITCH_POSITIVE_IS_UP
     for (const f of FRAME_FLAGS) this.tracks[f] = { state: 'unevaluated', divergeSince: null, runSince: null, lastObs: undefined, raisedAt: 0 }
@@ -214,6 +219,8 @@ export class QualityMonitor {
       if (prev) for (const flag of QUALITY_FLAGS) prev.byFlag[flag].run = 0
     }
     const m = measureFrame(f, faceLuma, this.cfg.thresholds, this.pitchUp)
+    
+    try { this.onValues?.({ ...m.values }, m.shape) } catch {   }
     this.lastValues = m.values
     this.lastStep = stepOrder
     const scopes = this.scopes(stepOrder)

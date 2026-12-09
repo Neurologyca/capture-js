@@ -375,8 +375,8 @@ Tres precisiones que cambian lo que puedes declarar:
 ## 8 · Consentimiento
 
 **Kodec no puede verificar el consentimiento, y este SDK tampoco. El momento lo pones tú.** El SDK sólo abre la
-cámara, y el micrófono cuando toca (abajo), cuando tu código llama a `captureProtocol`, a `captureBaseline` o a
-`calibrateGaze`. Lo que tienes que hacer: recoger el consentimiento **antes** de esa llamada, hacerla sólo desde un gesto de la persona (un
+cámara, y el micrófono cuando toca (abajo), cuando tu código llama a `captureProtocol`, a `captureBaseline`, a
+`calibrateGaze` o a `watchQuality`. Lo que tienes que hacer: recoger el consentimiento **antes** de esa llamada, hacerla sólo desde un gesto de la persona (un
 clic en tu botón, después de que haya aceptado) y no llamarla nunca sin él. Ese gesto es el punto donde tu recogida
 de consentimiento tiene que estar ya hecha, no después.
 
@@ -386,6 +386,8 @@ de consentimiento tiene que estar ya hecha, no después.
 - **El baseline (`captureBaseline`)**, nunca: sólo cámara.
 - **La calibración de la mirada (`calibrateGaze`)**, nunca: sólo cámara, y no se transmite nada de ella — los
   fotogramas sólo alimentan el seguidor de mirada en el dispositivo.
+- **La vigilancia de calidad (`watchQuality`)**, nunca: sólo cámara, y no se transmite nada de ella — los
+  fotogramas sólo alimentan los quality flags en el dispositivo.
 
 Pedir el micrófono cambia el diálogo de permisos que ve la persona, y cambia la categoría de dato que
 tratas.
@@ -703,7 +705,7 @@ de Neurologyca.** Hasta que se firme el acuerdo de tratamiento de datos (DPA), �
 | **Terceros en el dispositivo** | Por defecto, jsDelivr, Google Storage y Hugging Face (~145 MB con transcripción): IP revelada. Autoalojable entero (`kodec.*`, `transcribe.selfHost` y, si encendiste Silero, `transcribe.sileroVad.url`). `prepare()` adelanta esas peticiones a antes de empezar, sin pedir permiso de micrófono (§5) |
 | **Escritura en el terminal** | `kodec.stt.v4` (localStorage, sin caducidad), `kodec.stt.tab` (sessionStorage), pesos en Cache Storage (§7); en modo grabación, el vídeo, el audio y el manifiesto en IndexedDB hasta subirse o liberarse; lo que no, caduca a las 72 h pero sólo se borra cuando esa página vuelve a grabar, liberar o listar pendientes (y nunca mientras se sube), y si no vuelve, hasta que se borren los datos del sitio (§2, §7) |
 | **Identificadores en logs** | `userProtocolId` en las rutas, `externalId` en la del baseline, `captureId` en la query de la cancelación; token en cabecera, nunca en URL (§6) |
-| **Consentimiento** | Lo recoges tú, antes de llamar a `captureProtocol`, `captureBaseline` o `calibrateGaze`, que es cuando el SDK abre la cámara (y el micrófono: en vivo con transcripción, en grabación siempre; nunca en el baseline ni en la calibración). El SDK no lo verifica (§8) |
+| **Consentimiento** | Lo recoges tú, antes de llamar a `captureProtocol`, `captureBaseline`, `calibrateGaze` o `watchQuality`, que es cuando el SDK abre la cámara (y el micrófono: en vivo con transcripción, en grabación siempre; nunca en el baseline, en la calibración ni en la vigilancia de calidad). El SDK no lo verifica (§8) |
 | **Supresión** | `deleteUser`: hoy, con respuesta 200, el Engine dice haber borrado ya lo que `counts` cuenta, sin forma de deshacerlo desde los paquetes; con 204, el borrado queda programado (§10). En modo grabación, el vídeo de tu receptor se borra con `receiver.remove` (lápida de 7 días, sólo metadatos); lo no confirmado, con `sweep()` a las 72 h (§10) |
 | **Credenciales al portador** | La URL firmada del vídeo: 24 h por defecto, nunca más de 7 días; no la registres (§10) |
 | **Telemetría del integrador** | `SessionReport`: contadores, sin texto ni landmarks; el dispositivo en clases gruesas, sin identificadores ni versiones, nunca enviado al Engine (§9) |
