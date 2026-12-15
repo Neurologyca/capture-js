@@ -1870,7 +1870,12 @@ class SessionState {
   
   private closingFinalOrder: number | null = null
   
-  private opening: Promise<void> | null = null
+  
+  
+  
+  
+  private finalsQueue: Promise<void> | null = null
+  private queuedFinals = new Set<StepBatcher>()
   
   
   private cameraLostWhileHeld = false
@@ -2236,7 +2241,7 @@ class SessionState {
       
       start: (opts) => {
         assertKnownStepOptions(opts, START_OPTIONS, `${order}.start()`)
-        if (this.anyOrder) return this.startAny(order, opts?.mediaPid)
+        if (this.anyOrder) this.anyBeforeOpen(order, opts?.mediaPid)
         this.startStep(order, opts?.mediaPid)
         return Promise.resolve()
       },
@@ -2245,7 +2250,7 @@ class SessionState {
         assertKnownStepOptions(opts, RUN_OPTIONS, `${order}.run()`)
         assertRunDuration(opts, order)
         const { durationMs } = opts
-        if (this.anyOrder) { const sending = this.anyBeforeOpen(order, opts.mediaPid, (st) => checkRunDuration(st, durationMs, this.deps.stepDurations ?? 'warn')); if (sending) await this.trackOpening(sending) }
+        if (this.anyOrder) this.anyBeforeOpen(order, opts.mediaPid, (st) => checkRunDuration(st, durationMs, this.deps.stepDurations ?? 'warn'))
         
         
         
@@ -2334,7 +2339,8 @@ class SessionState {
         
         
         
-        const extra = meta.final ? this.takeSpeech(order) : {}
+        
+        const extra = meta.final && (!this.anyOrder || order === this.closingFinalOrder) ? this.takeSpeech(order) : {}
         return this.deps.transport.sendKpnEmo(this.up, this.pm, frames, {
           order: meta.order, final: meta.final, framesJson: meta.framesJson,
           
@@ -2373,6 +2379,7 @@ class SessionState {
         onGapWait: (ms) => { this.finalGapWaitMs += ms },
         
         onFinalSending: () => { if (order === this.lastStepOrder()) this.lastFinalInFlight = true },
+        ...(this.finalsQueue ? { after: this.finalsQueue } : {}),
         
         
         ...(this.deps._replayBatching
@@ -2611,7 +2618,6 @@ class SessionState {
       )
     }
     if (this.activeStep != null) throw new StepSequenceError(`step ${this.activeStep} is still open`)
-    if (this.opening) throw new StepSequenceError('a step is opening')
     
     if (this.stopPromise) throw new StepSequenceError('stop() is running')
     const st = this.anyStep(order)
@@ -2621,11 +2627,11 @@ class SessionState {
 
   
   
-  private anyBeforeOpen(order: number, mediaPid?: string | null, precheck?: (step: PlanStep) => ProtocolWarningEvent | null): Promise<void> | null {
+  private anyBeforeOpen(order: number, mediaPid?: string | null, precheck?: (step: PlanStep) => ProtocolWarningEvent | null): void {
     this.anyStartChecks(order, mediaPid, precheck)
     if (this.cameraLostWhileHeld) {
       
-      this.held?.batcher.cancel()
+      this.cancelPending()
       this.held = null
       this.markInvalid('E_CAPTURE_LOST', order)
       this.deps.onError?.(protocolError('E_CAPTURE_LOST',
@@ -2636,56 +2642,80 @@ class SessionState {
         `step ${order} cannot open: the camera's video track ended. Call abort() or stop() — the position is cancelled.`,
       )
     }
-    return this.held ? this.releaseHeld(false) : null
+    this.queueHeld()
   }
 
-  private startAny(order: number, mediaPid?: string | null): Promise<void> {
-    const sending = this.anyBeforeOpen(order, mediaPid)
-    if (!sending) {
-      this.startStep(order, mediaPid)
-      return Promise.resolve()
-    }
+  
+  
+  private queueHeld(): void {
+    const h = this.held
+    if (!h) return
+    this.held = null
+    this.queuedFinals.add(h.batcher)
     
-    return this.trackOpening(sending.then(() => { this.startStep(order, mediaPid) }))
+    const q: Promise<void> = (this.finalsQueue ?? Promise.resolve()).then(() => this.sendQueuedFinal(h)).catch(() => {})
+      .then(() => { if (this.finalsQueue === q) this.finalsQueue = null })
+    this.finalsQueue = q
+    
+    
+    this.takeSpeech(h.order)
   }
 
   
-  private trackOpening(p: Promise<void>): Promise<void> {
-    this.opening = p
-    const clear = () => { if (this.opening === p) this.opening = null }
-    p.then(clear, clear)
-    return p
+  
+  private async sendQueuedFinal(h: { order: number; batcher: StepBatcher }): Promise<void> {
+    try {
+      if (this.torn || this.invalid || this.abortPromise) return
+      const outcome = await this.withStepDeadline(h.batcher, h.order)   
+      if (!outcome.ok) this.reportSendFailure(outcome, h.order)
+      if (!outcome.ok || this.invalid || this.torn || this.abortPromise) return
+      this.status('step-complete', h.order)
+    } finally {
+      if (this.torn || this.invalid || this.abortPromise) this.cancelPending()
+      this.queuedFinals.delete(h.batcher)
+    }
+  }
+
+  
+  private cancelPending(): void {
+    this.batcher?.cancel()
+    this.closingBatcher?.cancel()
+    this.held?.batcher.cancel()
+    for (const b of this.queuedFinals) b.cancel()
   }
 
   
   
-  private async releaseHeld(closing: boolean): Promise<void> {
+  private async sendClosingFinal(): Promise<void> {
     const h = this.held
     if (!h || this.torn) return
     this.held = null
     
     this.closingBatcher = h.batcher
-    if (closing) this.closingFinalOrder = h.order
+    this.closingFinalOrder = h.order
     const outcome = await this.withStepDeadline(h.batcher, h.order)
     this.closingBatcher = null
-    if (closing) this.lastFinalInFlight = false
+    this.lastFinalInFlight = false
     if (!outcome.ok) this.reportSendFailure(outcome, h.order)
     this.raiseIfUsage(h.order)
     if (!outcome.ok || this.invalid || this.torn) return
     this.status('step-complete', h.order)
-    if (closing) {
-      this.finalSentAt = this.now()     
-      this.status('processing')
-    }
+    this.finalSentAt = this.now()     
+    this.status('processing')
   }
 
   
   
+  
+  
   private async stopAny(): Promise<CaptureOutcome> {
     let usage: unknown = null
-    if (!this.invalid && this.held) {
-      if (this.stt?.flush) await this.awaitLastFlush()
-      try { await this.releaseHeld(true) } catch (e) { usage = e }
+    if (!this.invalid && (this.held || this.finalsQueue)) {
+      if (this.held && this.stt?.flush) await this.awaitLastFlush()
+      if (this.finalsQueue) await this.finalsQueue
+      if (!this.invalid && !this.abortPromise) {
+        try { await this.sendClosingFinal() } catch (e) { usage = e }
+      }
     }
     
     
@@ -2864,6 +2894,16 @@ class SessionState {
     
     
     if (outcome.kind === 'usage') {
+      
+      
+      if (this.anyOrder && stepOrder !== this.activeStep && stepOrder !== this.closingFinalOrder) {
+        if (this.invalid) return
+        const e = this.usageError(outcome, stepOrder)
+        this.markInvalid('E_USAGE', stepOrder)
+        this.deps.onError?.(protocolError(e.code, e.message, { stepOrder }))
+        this.status('invalidated', stepOrder)
+        return
+      }
       this.markInvalid('E_USAGE', stepOrder)
       this.pendingUsage ??= outcome
       this.status('invalidated', stepOrder)
@@ -2904,13 +2944,17 @@ class SessionState {
     const u = this.pendingUsage
     if (!u || u.ok) return
     this.pendingUsage = null
+    throw this.usageError(u, stepOrder)
+  }
+
+  private usageError(u: SendOutcome & { ok: false }, stepOrder: number): MediaUnknownError | StepSequenceError {
     if (u.kind === 'usage' && u.usage === 'media') {
-      throw new MediaUnknownError(
+      return new MediaUnknownError(
         `step ${stepOrder}: the Engine rejected the declared mediaPid (${this.stepMediaPids.get(stepOrder) ?? 'none'}): ` +
         `${u.message}. The plan and the Engine's catalogue disagree about this media.`,
       )
     }
-    throw new StepSequenceError(
+    return new StepSequenceError(
       `step ${stepOrder} was rejected by the Engine as not part of this mechanic's plan: ${u.message}`,
     )
   }
@@ -3061,7 +3105,6 @@ class SessionState {
     if (this.abortPromise) return (this.stopPromise = this.abortPromise.then(() => this.outcome()))
     if (!this.invalid) {
       if (this.anyOrder) {
-        if (this.opening) return Promise.reject(new StepSequenceError('a step is opening'))
         if (this.activeStep != null) return Promise.reject(new PlanIncompleteError(`step ${this.activeStep} is still open: end() it first`))
         if (this.completed.size === 0) return Promise.reject(new PlanIncompleteError('no step has run'))
       }
@@ -3101,9 +3144,7 @@ class SessionState {
         
         
         this.activeStep = null
-        this.batcher?.cancel()
-        this.closingBatcher?.cancel()
-        this.held?.batcher.cancel(); this.held = null
+        this.cancelPending(); this.held = null
         
         
         
@@ -3726,11 +3767,9 @@ class SessionState {
     const finalAccepted = this.finalSentAt !== 0 && !this.invalid
     const engineMayOwnIt = finalAccepted || (this.lastFinalInFlight && !this.invalid)
     this.activeStep = null
-    this.batcher?.cancel()
     
     
-    this.closingBatcher?.cancel()
-    this.held?.batcher.cancel(); this.held = null
+    this.cancelPending(); this.held = null
     this.abortCtrl.abort()          
     try { this.drainForReport() } catch {   }   
     

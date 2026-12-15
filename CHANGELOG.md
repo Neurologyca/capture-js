@@ -7,7 +7,7 @@ break, and every breaking change is listed under **Breaking**.
 `@neurologyca/capture` is the browser half of the Neurologyca capture SDK; `@neurologyca/capture-server` is the backend
 half, with its own changelog. The integration guides ship in this package, in its docs folder.
 
-## [0.49.0-rc.3] - 2026-12-09
+## [0.49.0-rc.4] - 2026-12-15
 
 This is a release candidate, published with the `next` tag: `latest` does not move. Install it with
 `npm install @neurologyca/capture@next` or with the exact version. It carries everything in the 0.48.0 candidate. Its
@@ -22,6 +22,14 @@ sends nothing, and `@neurologyca/capture-server` does not change for it.
 
 ### Breaking
 
+- **With `stepOrder: 'any'` (experimental), `start()` and `run()` no longer wait for the previous step's Final**: the
+  step opens at once and the Final leaves in the background. A resolved `start()` no longer means the previous step was
+  accepted, its `step-complete` can arrive after the next `step-started`, and a failure of that Final no longer rejects
+  `start()`: it arrives through `onError` with the `stepOrder` of the step that failed, and the next `start()` throws
+  `SessionInvalidError`. The error «a step is opening» is gone. `'strict'` does not change.
+- **`ProtocolErrorCode` gains `'E_MEDIA_UNKNOWN'` and `'E_STEP_SEQUENCE'`**: with `stepOrder: 'any'`, a 400 of the Engine on
+  a step that is already closed arrives through `onError` with the code of the error that `start()` used to throw. An
+  exhaustive `switch` over it no longer compiles until it handles them.
 - **A `captureBaseline` with `{ type: 'stream' }` whose video track ends rejects with `CaptureLostError`
   (`E_CAPTURE_LOST`, a `ProtocolUsageError`) and sends no Final.** Before, an ended track of a stream was taken as the end of the source: the Final was sent at once with what had
   been captured (it was the webcam that went on to the end). This also holds for the `captureStream()` of a file: to capture a file until it ends, use
@@ -52,6 +60,10 @@ sends nothing, and `@neurologyca/capture-server` does not change for it.
 
 ### Added
 
+- **A new `onWarning` code, `quality-watch.close-failed`.** When the startup of `client.watchQuality()` fails and
+  closing the watch fails too, that second error is now reported once through `onWarning`, with its message, before
+  the call rejects. The call still rejects with the startup's own error, as before, and a callback that throws does not
+  change that. `ProtocolWarningEvent.code` is a `string`, not a union, so nothing stops compiling.
 - **`client.watchQuality(opts)`** and its options type **`WatchQualityOptions`**: the capture-quality flags of the
   camera with nothing sent, to help the person get placed before the baseline, on the live client. It opens the camera
   without the microphone and reports from kodec's first frame, with or without a face, until you stop it: it has no
@@ -172,6 +184,10 @@ sends nothing, and `@neurologyca/capture-server` does not change for it.
 
 ### Changed
 
+- **`stepOrder: 'any'` captures the person from the moment the next step opens.** Before, the frames between the end of a
+  step and the acceptance of its Final were lost. The Finals leave one at a time, in the order the steps ran, and no
+  packet of a later step leaves before them; `stop()` waits for all of them before the closing Final, so on a slow
+  connection the wait is there. The speech of a closed step is delivered through `onTranscript` when the next step opens.
 - **The baseline sends the frames without a face** (empty landmarks and blendshapes, `headPose: null`, no `rppg`),
   so the Engine receives the whole window. `captureProtocol` does not change what it sends.
 - **A baseline's `SessionReport.hiddenMs` is measured** over the watched span; it is `null` before the span or

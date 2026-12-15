@@ -17,6 +17,7 @@ import {
 import type { ResolvedStartup, StartupStage, StartupStageEvent } from '../startup/types'
 import { VERSION as KODEC_VERSION } from '@neurologyca/kodec'
 import { makeKodecProbe } from './startupKodecProbe'
+import { captureSleep, captureTimer } from './captureTimers'
 import type { PreparedLoan } from './preparedSlot'
 import type { SessionKeeper } from './preparer'
 import { SessionLoan } from './sessionLoan'
@@ -232,13 +233,8 @@ async function runBaseline(
   now: () => number, run: StartupRun | null,
   unguarded: { fail: ((e: unknown) => void) | null }, lease: SessionLoan | null,
 ): Promise<BaselineCaptureResult> {
-  const sleep = (ms: number) => (deps._sleep ? deps._sleep(ms) : new Promise<void>((r) => { const t = setTimeout(r, ms); (t as unknown as { unref?: () => void }).unref?.() }))
-  
-  const armTimer = deps._qualityTimer ?? ((fn: () => void, ms: number) => {
-    const id = setInterval(fn, ms)
-    ;(id as unknown as { unref?: () => void }).unref?.()
-    return () => clearInterval(id)
-  })
+  const sleep = captureSleep(deps)
+  const armTimer = captureTimer(deps)
   run?.tracker.running('engine-setup')
   if (opts.signal?.aborted) {   
     const e = new CaptureAbortedError('engine-setup')

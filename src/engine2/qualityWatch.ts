@@ -9,6 +9,7 @@ import {
   beginStartup, CAMERA_STAGES, failAborted, failCameraStart, failStartup, type StartupRun, type StartupSeams,
 } from '../startup/run'
 import type { ResolvedStartup, StartupStageEvent } from '../startup/types'
+import { captureSleep, captureTimer } from './captureTimers'
 import { CLIENT_OPTIONS, owns } from './clientCore'
 import { CaptureAbortedError, CaptureLostError, CaptureStartError, QualityWatchRequestError, UnknownOptionError } from './errors'
 import { CALIBRATION_STAGES } from './gazeCalibration'
@@ -147,12 +148,8 @@ export interface QualityWatchDeps {
 
 export async function watchQualityCapture(deps: QualityWatchDeps, opts: WatchQualityOptions): Promise<QualityWatch> {
   const now = () => (deps._now ?? Date.now)()
-  const sleep = (ms: number) => (deps._sleep ? deps._sleep(ms) : new Promise<void>((r) => { const t = setTimeout(r, ms); (t as unknown as { unref?: () => void }).unref?.() }))
-  const armTimer = deps._qualityTimer ?? ((fn: () => void, ms: number) => {
-    const id = setInterval(fn, ms)
-    ;(id as unknown as { unref?: () => void }).unref?.()
-    return () => clearInterval(id)
-  })
+  const sleep = captureSleep(deps)
+  const armTimer = captureTimer(deps)
 
   
   let run: StartupRun | null = null
@@ -202,8 +199,19 @@ export async function watchQualityCapture(deps: QualityWatchDeps, opts: WatchQua
   }
   
   
+  
+  
   const failWith = async (error: Error, failRun?: (r: StartupRun) => void): Promise<never> => {
-    try { await finish(error, failRun) } catch {   }
+    try { await finish(error, failRun) } catch (closeError) {
+      try {
+        const inner = closeError instanceof Error ? closeError.message : String(closeError)
+        deps.onWarning?.({
+          code: 'quality-watch.close-failed',
+          message: `the quality watch failed to start, and closing it failed too: ${inner}. `
+            + "The call rejects with the startup's own error.",
+        })
+      } catch {   }
+    }
     throw error
   }
   const close = async (error: Error | null, failRun?: (r: StartupRun) => void): Promise<QualitySummary | null> => {

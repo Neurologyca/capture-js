@@ -1906,9 +1906,9 @@ Qué hace el ejemplo, y por qué:
 - **Desde el primer frame, con cara o sin ella.** La llamada resuelve con el primer frame de kodec, tenga cara o no: una
   persona fuera de la imagen es `no-face`, no un fallo. Los flags y valores de ese primer frame, y un `hidden` si la
   página ya está oculta, pueden llegar a tus callbacks antes de que la llamada resuelva. Una baseline, en cambio, espera
-  a la primera cara para empezar a vigilar. La espera del primer frame solo falla si no llega **ningún** frame, a los 15 s
-  (más solo tras recargar un modelo, hasta `startup.timeouts.vision.totalMs`): `CaptureStartError` con `stage: 'first-frame'`, `reason: 'timeout'` y el mensaje
-  `first-frame.no-frames`.
+  a la primera cara para empezar a vigilar. La espera del primer frame solo falla si no llega **ningún** frame, a los
+  15 s (más solo tras recargar un modelo, hasta `startup.timeouts.vision.totalMs`): `CaptureStartError` con
+  `stage: 'first-frame'`, `reason: 'timeout'` y el mensaje `first-frame.no-frames`.
 - **`onQualityFlags` y `onQualityValues`; al menos uno.** `onQualityFlags` oye cada cambio, el mismo
   `QualityFlagsEvent` que en una captura con `stepOrder: null`. `onQualityValues` oye cada frame que entrega kodec,
   `{ values, face, atMs }` (`QualityValuesEvent`): los valores para dibujar una guía continua (`null` es no medido).
@@ -2317,8 +2317,8 @@ depende del `captureId`:
   en una sesión.
 - **El intento anterior ya estaba completo y se está calculando:** el Engine lo protege y la captura nueva termina con
   `E_CONFLICT` y `reason: 'ATTEMPT_COMPLETE'` (la tabla de §7.3). Llega con el primer paquete de la captura nueva, no al
-  arrancar: a los pocos segundos del step 1, o al cerrarlo si el step es corto (con `stepOrder: 'any'`, al abrir el step
-  siguiente). Para entonces la persona ya se está capturando. Enseña a la persona que ya estaba terminado, lee sus
+  arrancar: a los pocos segundos del step 1, o al cerrarlo si el step es corto (con `stepOrder: 'any'`, poco después de
+  abrir el step siguiente). Para entonces la persona ya se está capturando. Enseña a la persona que ya estaba terminado, lee sus
   resultados cuando acabe y no reintentes la captura.
 - **El intento anterior es una grabación que se está procesando** (modo grabación): la página no puede distinguirla antes
   de un intento en vivo. Sale el aviso y se abre la cámara, y después `captureProtocol` rechaza con
@@ -3034,20 +3034,29 @@ exige un Engine que acepte la cuenta declarada (hoy solo su entorno de desarroll
 `timeout` sin ninguna otra señal.
 
 **El Final se retiene.** `end()` (y `run()`) manda los paquetes parciales del step y **retiene su Final**, porque
-solo la llamada siguiente dice si era el último. Sale con el siguiente `start()` o `run()`, como un Final normal, o con
-`stop()`, que cierra la mecánica con él; `step-complete` llega cuando se acepta, no cuando se retiene. Así que:
+solo la llamada siguiente dice si era el último. El siguiente `start()` o `run()` **abre su step en el acto** y el Final
+retenido sale en segundo plano, como un Final normal; `stop()` cierra la mecánica con él. Los Finals salen de uno en uno,
+en el orden en que corrieron los steps, y ningún paquete de un step posterior sale antes que ellos. `step-complete` llega
+cuando el Final se acepta, no cuando se retiene. Así que:
 
-- **`end()` ya no significa «el step entró».** Un fallo del Final retenido sale en la llamada que lo manda, el
-  siguiente `start()` o `stop()`, con el `stepOrder` del step retenido, no del que se abre: un error de uso se lanza
-  desde esa llamada (`MediaUnknownError`, `StepSequenceError`); un fallo de envío llega por `onError` con el estado
-  `invalidated`, y la llamada falla con `SessionInvalidError` (o `stop()` acaba como cualquier sesión inválida).
-  Un step de menos de 5 s solo tiene su Final: se manda entero después.
+- **Que `start()` resuelva no significa que el step anterior haya entrado**, y que resuelva `end()` tampoco. El
+  `step-complete` de un step puede llegar con el siguiente ya abierto.
+- **Un fallo de un Final enviado en segundo plano llega por `onError`**, en el momento y una vez, con el `stepOrder` del
+  step que falló y el estado `invalidated`. Un 400 de uso del Engine llega igual, con el `code` `E_MEDIA_UNKNOWN` o
+  `E_STEP_SEQUENCE`. Después no se manda nada más: el `end()` del step abierto resuelve, el siguiente `start()` lanza
+  `SessionInvalidError` y `stop()` resuelve con `invalidated`. Un 400 de uso sobre un paquete del step que
+  sigue abierto se lanza desde su `end()`, como con `'strict'`, y uno sobre el step de cierre rechaza `stop()`.
+- **Un step sin ningún fotograma utilizable sigue fallando en su propio `end()`**, con `EmptyStepError`, sin esperar a nada;
+  no manda nada y se puede volver a abrir.
+- **`stop()` espera a todos los Finals que queden por mandar** antes del de cierre. Con una conexión lenta la espera está
+  ahí, no entre steps. Mientras esperan, el step abierto guarda hasta 1200 fotogramas (unos 40 s a 30 fps); a partir de ahí
+  descarta los más antiguos, con el aviso `backpressure`.
 - **Llama a `stop()` en cuanto acabe el último `end()`.** Más de 300 s después, el Final de cierre llega cuando el
   Engine ya dio la sesión por perdida: un 409.
-- **Cerrar la pestaña entre el último `end()` y `stop()` pierde la captura entera**: el Final de cierre no sale nunca,
-  y nada lo rescata en `pagehide`. Es un límite de este modo.
+- **Cerrar la pestaña entre el último `end()` y el final de `stop()` pierde la captura entera**: los Finals pendientes y el
+  de cierre no salen nunca, y nada lo rescata en `pagehide`. Es un límite de este modo.
 - **Una cámara perdida con un Final retenido y ningún step abierto** no hace nada al momento: `stop()` cierra normal
-  con el Final retenido, y el siguiente `start()` lo descarta, emite `E_CAPTURE_LOST` con el `stepOrder` del step que
+  con el Final retenido, y el siguiente `start()` lo descarta junto con los que queden por mandar, emite `E_CAPTURE_LOST` con el `stepOrder` del step que
   se negó a abrir, y falla con `SessionInvalidError`.
 - **Recargar con un Final retenido**: el step retenido se queda sin su Final en el Engine. Solo se arregla si vuelves a
   presentar ese step; si alguien reanuda a mitad, la sesión no cierra nunca y muere por inactividad.
@@ -3898,6 +3907,7 @@ mismo motivo con el resto de los datos, tipado — ver su fila más abajo).
 | `E_INTERPRETATION_TIMEOUT` | Hubo HCIs pero no interpretación: el aviso del Engine no llegó (o el stream calló, con `interpretation: 'stream'`) y `/analyze` no la dio | Enseña los HCIs. Reintenta `/analyze` desde tu backend más tarde |
 | `E_ANALYSIS_IN_PROGRESS` | Hubo HCIs y el Engine seguía generando la interpretación (`202 ANALYSIS_IN_PROGRESS`) cuando se agotó `analyzeTimeoutMs`. `recoverable: true`: **no es una pérdida** | Enseña los HCIs y lee la interpretación más tarde con `client.analyze()` (mira `inProgress`) o desde tu backend con `admin.analyze()` |
 | `E_HTTP` | `GET /results` falló repetidamente por transporte | Casi siempre el proxy o la red. Revisa la §3.3 |
+| `E_MEDIA_UNKNOWN`, `E_STEP_SEQUENCE` | Solo con `stepOrder: 'any'` (§3.7): el Engine rechazó con un 400 el medio, o el step, de un step que ya estaba cerrado. `stepOrder` dice cuál. Con el step abierto los mismos errores se lanzan desde su `end()`, los del step de cierre rechazan `stop()`, y con `'strict'` se lanzan siempre desde `end()` (§7.2) | El plan y el Engine no coinciden: es un error de integración. Haz `abort()`, arréglalo y repite la captura |
 | `E_CONFLICT` | *(Esta fila describe el `E_CONFLICT` que llega por `onError`, el sitio 2 de §7.3. Las excepciones de `captureProtocol` y de `client.analyze()` se leen igual, `e.reason` y `e.conflict.<field>`: §7.3.)* El Engine rechazó la escritura **a mitad de captura** con un 409 y dijo por qué, en `error.reason` (o, igual, `error.conflict.reason`): `SESSION_ABANDONED` (reiniciar la mecánica desde el step 1; `conflict.expected` dice desde dónde) · `POSITION_ALREADY_COMPLETED` (**no recapturar**: volver a llamar a `/analyze`, e ir a `conflict.goToPosition`) · `MECHANIC_EXPIRED` (irrecuperable; ir a `conflict.goToPosition` **si lo trae**: puede llegar `null`. Si además `conflict.earliestAt` también es `null`, no queda ningún campo accionable: pasa cuando la mecánica que acaba de caducar era la última del protocolo, o cuando todas las posiciones que quedan por delante están también fuera de su propia ventana ahora mismo. Es un estado real del protocolo —«no hay ningún paso disponible ahora mismo, no hay acción de captura que ofrecer»—, no un fallo) · `MECHANIC_NOT_YET_AVAILABLE` (reintentar en `conflict.earliestAt`, **que ya es un `Date` parseado — no un string que reconvertir**) · `MUST_START_AT_FIRST_POSITION` (capturar primero la de `conflict.goToPosition` — **de inmediato, no es un reintento**) · `PROTOCOL_DEPRECATED` (el protocolo fue retirado a mitad de ciclo de vida. Terminal: no reintentar esta sesión, empezar el protocolo `published` que lo sustituye) | Ramifica **primero por `reason`, nunca por `expired`**: los motivos de la celda de la izquierda ya dicen qué hacer. Para los tres motivos de calendario (`MECHANIC_EXPIRED`, `MECHANIC_NOT_YET_AVAILABLE`, `MUST_START_AT_FIRST_POSITION`) la regla del Engine coincide: ramifica **por qué campo viene relleno** —si `goTo` no es `null`, sigue ahí; si no, reintenta en `earliestAt`; si los dos son `null`, no hay nada capturable ahora—. `MUST_START_AT_FIRST_POSITION` trae siempre `expired: false`, con `goTo` relleno y `earliestAt: null`. No extiendas esa regla a `POSITION_ALREADY_COMPLETED`: ese motivo usa `nextPosition`, y navegar sin volver a llamar a `/analyze` primero sería un error. `conflict.expired === null` significa que el servidor no lo mandó (es lo que trae `POSITION_ALREADY_COMPLETED`); no es un `false`. ⚠️ **`recoverable` es siempre `false` aquí**, para todos los motivos y para uno que este SDK no reconozca: la sesión de ESTA captura ya está perdida (mismo criterio que `E_STEP_LOST`, que también es `false` aunque un reintento a los ~5 min suela funcionar). La guía de qué hacer a continuación vive en `reason`, no en `recoverable`. `conflict.raw` lleva el cuerpo del 409 entero, por si el Engine añade un campo que este SDK todavía no lee. Nada aquí reintenta solo: reiniciar una mecánica pone a una persona otra vez delante de la cámara |
 
 Los códigos **`E_AUTH`, `E_NETWORK` y `E_STREAM` ya no existen**: estaban declarados y no los emitía
@@ -3924,7 +3934,8 @@ genuinamente síncrono es `StepSequenceError`, y sólo cuando llega por `s.step(
 deliberadamente NO `async` para que un orden incorrecto llegue a un `click` sin `await`
 ; llamado en cambio como `.end()` o `.run()`, el
 mismo `StepSequenceError` —y `EmptyStepError`, que nunca es síncrono— vuelven a ser un rechazo. Lo
-que de verdad las une, síncronas o no: llegan **directamente a quien llama**, nunca por `onError`.
+que de verdad las une, síncronas o no: llegan **directamente a quien llama**, nunca por `onError`,
+salvo un 400 del Engine sobre un step ya cerrado con `stepOrder: 'any'` (§3.7).
 
 | Clase | `code` | Cuándo |
 |---|---|---|
@@ -4146,6 +4157,7 @@ aviso que no está documentado es un aviso que nadie mira. Dos cosas de cómo ll
 | `target.inferred` | El SDK dedujo un identificador que no le diste explícitamente |
 | `token.expiresAt` | Tu endpoint de token devolvió una caducidad que no se pudo usar (o venía en segundos, no en ms) |
 | `token.missing` | Creaste el cliente sin `getToken` y con una `baseUrl` absoluta que **no es el origen de la página** (o sin origen de página con el que compararla): ninguna petición llevará `Authorization`. Sólo está bien detrás de un proxy que ponga su propio token (el de `@neurologyca/capture-server`); el Engine directo contesta 401 a todo. Apunta `baseUrl` a tu proxy (p. ej. `/engine`) o pasa `getToken`. No sale con `credentials: 'include'`, que declara tu proxy en otro origen (§2.3). Sale una vez, al crear el cliente |
+| `quality-watch.close-failed` | Sólo de `client.watchQuality()`, cuando falla su arranque y cerrar la vigilancia también falla (un fallo del SDK): el mensaje lleva el de ese segundo error. La llamada sigue rechazando con el error del propio arranque, que es el que hay que atender. Una vez por arranque fallido |
 
 **Estado de la inscripción**
 

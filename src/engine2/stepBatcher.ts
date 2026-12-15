@@ -122,8 +122,12 @@ export class StepBatcher {
       
       now?: () => number
       sleep?: (ms: number) => Promise<void>
+      
+      
+      after?: Promise<void>
     } = {},
   ) {
+    if (opts.after) this.chain = opts.after
     this.maxBuffered = opts.maxBuffered ?? DEFAULT_MAX_BUFFERED
     this.maxPerPartial = Math.max(2, opts.maxFramesPerPartial ?? MAX_FRAMES_PER_PARTIAL)
     this.maxBytes = Math.max(1, opts.maxBytesPerPartial ?? MAX_BYTES_PER_PARTIAL)

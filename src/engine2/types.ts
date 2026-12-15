@@ -197,6 +197,9 @@ export type ProtocolErrorCode =
   | 'E_PROCESSING' | 'E_FRAMES_DISCARDED' | 'E_UPLOAD_FAILED' | 'E_STEP_LOST'
   
   
+  | 'E_MEDIA_UNKNOWN' | 'E_STEP_SEQUENCE'
+  
+  
   
   
   

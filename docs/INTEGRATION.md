@@ -1910,11 +1910,11 @@ What the example does, and why:
   `'capture-in-progress'`, and a preparation still loading when the watch starts can be cut. Prepare while the person
   reads the instructions and wait for it, then watch.
 - **From the first frame, with or without a face.** The call resolves with kodec's first frame, face or not: a person
-  out of the picture is `no-face`, not a failure. The flags and values of that first frame, and a `hidden` if the
-  page is already hidden, can reach your callbacks before the call resolves. A baseline, by contrast, waits for the
-  first face before it starts watching. Waiting for the first frame only fails when **no** frame arrives at all, after 15 s
-  (longer only after a model reload, up to `startup.timeouts.vision.totalMs`): `CaptureStartError` with `stage: 'first-frame'`, `reason: 'timeout'` and the message
-  `first-frame.no-frames`.
+  out of the picture is `no-face`, not a failure. The flags and values of that first frame, and a `hidden` if the page
+  is already hidden, can reach your callbacks before the call resolves. A baseline, by contrast, waits for the first
+  face before it starts watching. Waiting for the first frame only fails when **no** frame arrives at all, after 15 s
+  (longer only after a model reload, up to `startup.timeouts.vision.totalMs`): `CaptureStartError` with
+  `stage: 'first-frame'`, `reason: 'timeout'` and the message `first-frame.no-frames`.
 - **`onQualityFlags` and `onQualityValues`; at least one.** `onQualityFlags` hears each change, the same
   `QualityFlagsEvent` as in a capture with `stepOrder: null`. `onQualityValues` hears every frame kodec delivers,
   `{ values, face, atMs }` (`QualityValuesEvent`): the values to draw a continuous guide (`null` is not measured).
@@ -2323,8 +2323,8 @@ not offered yet. If the previous attempt was already in `processing` (after a Fi
   session.
 - **The previous attempt was already complete and is still being computed:** the Engine protects it and the new capture
   ends with `E_CONFLICT` and `reason: 'ATTEMPT_COMPLETE'` (the table of §7.3). It comes with the first packet of the new
-  capture, not at the start: a few seconds into step 1, or at its end if the step is short (with `stepOrder: 'any'`, when
-  the next step opens). By then the person is already being captured. Tell the person it was already finished, read its
+  capture, not at the start: a few seconds into step 1, or at its end if the step is short (with `stepOrder: 'any'`, shortly
+  after the next step opens). By then the person is already being captured. Tell the person it was already finished, read its
   results when it is done and do not retry the capture.
 - **The previous attempt is a recording being processed** (record mode): the page cannot tell it from a live attempt
   beforehand. The warning is given and the camera opens, and then `captureProtocol` rejects with `ProtocolConflictError`
@@ -3058,20 +3058,29 @@ needs an Engine that accepts the declared count (today only its development envi
 in `timeout` with no other signal.
 
 **The Final is held.** `end()` (and `run()`) sends the step's partial packets and **holds its Final**, because only
-the next call says whether it was the last one. It leaves with the next `start()` or `run()`, as an ordinary Final, or
-with `stop()`, which closes the mechanic with it; `step-complete` arrives when it is accepted, not when it is held. So:
+the next call says whether it was the last one. The next `start()` or `run()` **opens its step at once** and the held
+Final leaves in the background, as an ordinary Final; `stop()` closes the mechanic with it. The Finals leave one at a
+time, in the order the steps ran, and no packet of a later step leaves before them. `step-complete` arrives when the Final
+is accepted, not when it is held. So:
 
-- **`end()` no longer means «the step went in».** A failure of the held Final comes out in the call that sends it, the
-  next `start()` or `stop()`, with the `stepOrder` of the held step, not of the one that opens: a usage error is
-  thrown from that call (`MediaUnknownError`, `StepSequenceError`); a sending failure arrives through `onError` with
-  the status `invalidated`, and the call fails with `SessionInvalidError` (or `stop()` ends like any invalid session).
-  A step shorter than 5 s only has its Final: all of it is sent later.
+- **A `start()` that resolved does not mean the previous step went in**, and neither does `end()`. The `step-complete` of a
+  step can arrive with the next one already open.
+- **A failure of a Final sent in the background arrives through `onError`**, at once and once, with the `stepOrder` of the
+  step that failed and the status `invalidated`. A usage 400 of the Engine arrives the same way, with the `code`
+  `E_MEDIA_UNKNOWN` or `E_STEP_SEQUENCE`. Nothing else is sent after it: the `end()` of the open step resolves, the next
+  `start()` throws `SessionInvalidError` and `stop()` resolves with `invalidated`. A usage 400 on a packet of the step that is
+  still open is thrown from its `end()`, as with `'strict'`, and one on the closing step rejects `stop()`.
+- **A step with no usable frame still fails at its own `end()`**, with `EmptyStepError`, without waiting for anything; it sends
+  nothing and can be opened again.
+- **`stop()` waits for every Final still to be sent** before the closing one. On a slow connection the wait is there, not
+  between steps. While they wait, the open step keeps up to 1,200 frames (about 40 s at 30 fps); past that it drops the
+  oldest, with the `backpressure` warning.
 - **Call `stop()` at once after the last `end()`.** More than 300 s later, the closing Final arrives after the Engine
   has given up the session: a 409.
-- **Closing the tab between the last `end()` and `stop()` loses the whole capture**: the closing Final never leaves,
-  and nothing rescues it on `pagehide`. It is a limit of this mode.
+- **Closing the tab between the last `end()` and the end of `stop()` loses the whole capture**: the Finals still to be
+  sent and the closing one never leave, and nothing rescues it on `pagehide`. It is a limit of this mode.
 - **A camera lost with a Final held and no step open** does nothing at once: `stop()` closes normally with the held
-  Final, and the next `start()` discards it, emits `E_CAPTURE_LOST` with the `stepOrder` of the step it refused to
+  Final, and the next `start()` discards it and any other still to be sent, emits `E_CAPTURE_LOST` with the `stepOrder` of the step it refused to
   open, and fails with `SessionInvalidError`.
 - **Reloading with a Final held**: the held step stays without its Final in the Engine. It is only mended if you present
   that step again; if someone resumes half-way, the session never closes and dies of inactivity.
@@ -3929,6 +3938,7 @@ same reason with the rest of the data, typed — see its row below).
 | `E_INTERPRETATION_TIMEOUT` | There were HCIs but no interpretation: the Engine's event did not arrive (or the stream went quiet, with `interpretation: 'stream'`) and `/analyze` did not give it | Show the HCIs. Retry `/analyze` from your backend later |
 | `E_ANALYSIS_IN_PROGRESS` | There were HCIs and the Engine was still generating the interpretation (`202 ANALYSIS_IN_PROGRESS`) when `analyzeTimeoutMs` ran out. `recoverable: true`: **it is not a loss** | Show the HCIs and read the interpretation later with `client.analyze()` (look at `inProgress`) or from your backend with `admin.analyze()` |
 | `E_HTTP` | `GET /results` failed repeatedly at the transport level | Almost always the proxy or the network. Check §3.3 |
+| `E_MEDIA_UNKNOWN`, `E_STEP_SEQUENCE` | Only with `stepOrder: 'any'` (§3.7): the Engine rejected with a 400 the media, or the step, of a step that was already closed. `stepOrder` says which. While the step is open the same errors are thrown from its `end()`, those of the closing step reject `stop()`, and with `'strict'` they are always thrown from `end()` (§7.2) | The plan and the Engine do not match: it is an integration error. Do `abort()`, fix it and repeat the capture |
 | `E_CONFLICT` | *(This row describes the `E_CONFLICT` that arrives through `onError`, place 2 of §7.3. The exceptions of `captureProtocol` and of `client.analyze()` are read the same way, `e.reason` and `e.conflict.<field>`: §7.3.)* The Engine rejected the write **half-way through a capture** with a 409 and said why, in `error.reason` (or, the same, `error.conflict.reason`): `SESSION_ABANDONED` (restart the mechanic from step 1; `conflict.expected` says from where) · `POSITION_ALREADY_COMPLETED` (**do not recapture**: call `/analyze` again, and go to `conflict.goToPosition`) · `MECHANIC_EXPIRED` (unrecoverable; go to `conflict.goToPosition` **if it carries one**: it may arrive `null`. If `conflict.earliestAt` is also `null`, no actionable field is left: it happens when the mechanic that just expired was the protocol's last one, or when every position still ahead is also outside its own window right now. It is a real state of the protocol —«no step is available right now, there is no capture action to offer»—, not a failure) · `MECHANIC_NOT_YET_AVAILABLE` (retry at `conflict.earliestAt`, **which is already a parsed `Date` — not a string to convert back**) · `MUST_START_AT_FIRST_POSITION` (capture first the one at `conflict.goToPosition` — **at once, it is not a retry**) · `PROTOCOL_DEPRECATED` (the protocol was retired half-way through its life cycle. Terminal: do not retry this session, start the `published` protocol that replaces it) | Branch **first by `reason`, never by `expired`**: the reasons in the left-hand cell already say what to do. For the three calendar reasons (`MECHANIC_EXPIRED`, `MECHANIC_NOT_YET_AVAILABLE`, `MUST_START_AT_FIRST_POSITION`) the Engine's rule agrees: branch **by which field comes filled in** —if `goTo` is not `null`, continue there; otherwise retry at `earliestAt`; if both are `null`, nothing is capturable right now—. `MUST_START_AT_FIRST_POSITION` always carries `expired: false`, with `goTo` filled in and `earliestAt: null`. Do not extend that rule to `POSITION_ALREADY_COMPLETED`: that reason uses `nextPosition`, and navigating without calling `/analyze` again first would be a mistake. `conflict.expired === null` means the server did not send it (it is what `POSITION_ALREADY_COMPLETED` carries); it is not a `false`. ⚠️ **`recoverable` is always `false` here**, for every reason and for one this SDK does not recognise: the session of THIS capture is already lost (the same criterion as `E_STEP_LOST`, which is also `false` even though a retry at ~5 min usually works). The guidance on what to do next lives in `reason`, not in `recoverable`. `conflict.raw` carries the whole 409 body, in case the Engine adds a field this SDK does not read yet. Nothing here retries on its own: restarting a mechanic puts a person in front of the camera again |
 
 The codes **`E_AUTH`, `E_NETWORK` and `E_STREAM` no longer exist**: they were declared and nobody emitted
@@ -3955,7 +3965,8 @@ genuinely synchronous case is `StepSequenceError`, and only when it arrives thro
 deliberately NOT `async` so that a wrong order reaches a `click` with no `await`
 ; called instead as `.end()` or `.run()`, the
 same `StepSequenceError` —and `EmptyStepError`, which is never synchronous— are a rejection again. What
-really unites them, synchronous or not: they arrive **directly at the caller**, never through `onError`.
+really unites them, synchronous or not: they arrive **directly at the caller**, never through `onError`,
+except a 400 of the Engine on a step already closed with `stepOrder: 'any'` (§3.7).
 
 | Class | `code` | When |
 |---|---|---|
@@ -4177,6 +4188,7 @@ warning that is not documented is a warning nobody looks at. Two things about ho
 | `target.inferred` | The SDK deduced an identifier you did not give it explicitly |
 | `token.expiresAt` | Your token endpoint returned an expiry that could not be used (or it came in seconds, not in ms) |
 | `token.missing` | You created the client without `getToken` and with an absolute `baseUrl` that **is not the page's origin** (or with no page origin to compare it with): no request will carry `Authorization`. It is only right behind a proxy that adds its own token (the one of `@neurologyca/capture-server`); the Engine directly answers 401 to everything. Point `baseUrl` at your proxy (e.g. `/engine`) or pass `getToken`. It does not come out with `credentials: 'include'`, which declares your proxy on another origin (§2.3). It comes out once, when the client is created |
+| `quality-watch.close-failed` | Only from `client.watchQuality()`, when its startup fails and closing the watch fails too (a fault of the SDK): the message carries that second error's message. The call still rejects with the startup's own error, which is the one to act on. Once per failed startup |
 
 **Enrolment state**
 
